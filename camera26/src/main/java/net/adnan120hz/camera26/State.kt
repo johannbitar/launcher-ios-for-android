@@ -179,6 +179,8 @@ class CameraState(context: Context) {
     var nightExtAvailable by mutableStateOf(false)
     var bokehExtAvailable by mutableStateOf(false)
     var hdrExtAvailable by mutableStateOf(false)
+    var autoExtAvailable by mutableStateOf(false)
+    var autoEnhance by mutableStateOf(prefs?.getBoolean("auto_enhance", false) ?: false)
     var hdrOn by mutableStateOf(prefs?.getBoolean("hdr_on", false) ?: false)
     var maxPhotoDetail by mutableStateOf(prefs?.getBoolean("max_photo_detail", false) ?: false)
     var nightOn by mutableStateOf(false)
@@ -295,6 +297,7 @@ class CameraState(context: Context) {
             mode == CamMode.PORTRAIT && bokehExtAvailable -> ExtensionMode.BOKEH
             nightOn && nightExtAvailable && mode == CamMode.PHOTO -> ExtensionMode.NIGHT
             hdrOn && hdrExtAvailable && mode == CamMode.PHOTO && !useMaxPhotoDetail -> ExtensionMode.HDR
+            autoEnhance && autoExtAvailable && mode == CamMode.PHOTO && !useMaxPhotoDetail -> ExtensionMode.AUTO
             else -> ExtensionMode.NONE
         }
 
@@ -347,6 +350,7 @@ class CameraState(context: Context) {
             .putString("video_quality", savedQualityName)
             .putString("timelapse_quality", timeLapseQuality)
             .putBoolean("hdr_on", hdrOn)
+            .putBoolean("auto_enhance", autoEnhance)
             .putBoolean("max_photo_detail", maxPhotoDetail)
             .putString("filter_id", filterId)
             .putString("style_id", styleId)
