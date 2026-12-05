@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -365,21 +366,22 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                     PortraitLightBar(state)
                 }
                 Box(
-                    Modifier.fillMaxWidth().padding(horizontal = 28.dp).padding(top = 8.dp),
+                    Modifier.fillMaxWidth().padding(top = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    ThumbnailButton(state, actions, Modifier.align(Alignment.CenterStart))
                     ShutterButton(
                         state, actions,
                         dottedRing = state.mode == CamMode.TIME_LAPSE && !state.timelapseRunning
                     )
-                    FlipButton(actions, Modifier.align(Alignment.CenterEnd))
                 }
-                Box(
+                Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 14.dp),
-                    contentAlignment = Alignment.Center
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ModeCarouselPill(state, actions)
+                    ThumbnailButton(state, actions)
+                    ModeCarouselPill(state, actions, Modifier.weight(1f))
+                    FlipButton(actions)
                 }
             }
         }
@@ -568,24 +570,25 @@ internal fun nextAvailableModeIndex(
 }
 
 @Composable
-private fun ModeCarouselPill(state: CameraState, actions: CameraActions) {
+private fun ModeCarouselPill(state: CameraState, actions: CameraActions, modifier: Modifier = Modifier) {
     val modes = CamMode.entries
     val latestActions by rememberUpdatedState(actions)
     val scope = rememberCoroutineScope()
-    val shape = RoundedCornerShape(18.dp)
+    var settleJob by remember { mutableStateOf<Job?>(null) }
+    val shape = RoundedCornerShape(50)
     BoxWithConstraints(
-        Modifier
+        modifier
             .fillMaxWidth()
             .height(46.dp)
             .clip(shape)
             .background(GlassPillBrush)
-            .border(1.dp, GlassRim, shape)
-            .padding(horizontal = 5.dp, vertical = 4.dp)
+            .border(0.5.dp, GlassRim, shape)
             .pointerInput(state) {
                 var swipe = 0f
                 fun finish() {
                     state.carouselPressed = false
-                    scope.launch {
+                    settleJob?.cancel()
+                    settleJob = scope.launch {
                         Animatable(state.carouselDragPx).animateTo(
                             0f, spring(dampingRatio = 1f, stiffness = Spring.StiffnessMedium)
                         ) { state.carouselDragPx = value }
@@ -593,7 +596,9 @@ private fun ModeCarouselPill(state: CameraState, actions: CameraActions) {
                 }
                 detectHorizontalDragGestures(
                     onDragStart = {
+                        settleJob?.cancel()
                         swipe = 0f
+                        state.carouselDragPx = 0f
                         state.carouselPressed = true
                     },
                     onHorizontalDrag = { change, amount ->
@@ -613,58 +618,56 @@ private fun ModeCarouselPill(state: CameraState, actions: CameraActions) {
                     },
                     onDragCancel = { finish() }
                 )
-            }
+            },
+        contentAlignment = Alignment.Center
     ) {
-        val width = maxWidth / modes.size
-        val position by animateDpAsState(
-            targetValue = width * modes.indexOf(state.mode),
-            animationSpec = spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMedium),
-            label = "selected mode"
+        val itemWidth = maxWidth / 2.7f
+        val position by animateFloatAsState(
+            targetValue = modes.indexOf(state.mode).toFloat(),
+            animationSpec = spring(dampingRatio = 1f, stiffness = Spring.StiffnessMedium),
+            label = "mode position"
         )
         val pressScale by animateFloatAsState(
             targetValue = if (state.carouselPressed) 0.96f else 1f,
-            animationSpec = spring(dampingRatio = 0.9f),
+            animationSpec = spring(dampingRatio = 1f),
             label = "mode press"
         )
-        val markerShape = RoundedCornerShape(14.dp)
         Box(
             Modifier
-                .offset {
-                    val max = (width * (modes.size - 1)).roundToPx()
-                    IntOffset((position.roundToPx() - state.carouselDragPx * 0.14f).roundToInt().coerceIn(0, max), 0)
-                }
-                .width(width)
-                .fillMaxHeight()
+                .width(itemWidth)
+                .height(38.dp)
                 .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
-                .background(ActiveGlassBrush, markerShape)
-                .border(1.dp, CameraAccent.copy(alpha = 0.28f), markerShape)
+                .background(ActiveGlassBrush, shape)
+                .border(0.5.dp, GlassRim, shape)
         )
-        Row(Modifier.fillMaxSize()) {
-            modes.forEach { mode ->
-                val active = state.mode == mode
-                val available = state.modeAvailable(mode)
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(markerShape)
-                        .clickable(enabled = available) {
-                            if (active) actions.onOpenSheet(SheetKind.GRID) else actions.onModeSelect(mode)
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        if (mode == CamMode.TIME_LAPSE) "Lapse" else mode.label.lowercase().replaceFirstChar { it.uppercase() },
-                        color = when {
-                            active -> CameraAccent
-                            !available -> Color.White.copy(alpha = 0.35f)
-                            else -> Color.White
-                        },
-                        fontSize = 12.sp,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                        maxLines = 1
-                    )
-                }
+        modes.forEachIndexed { index, mode ->
+            val active = state.mode == mode
+            val available = state.modeAvailable(mode)
+            Box(
+                Modifier
+                    .offset {
+                        val step = itemWidth.toPx()
+                        val drag = state.carouselDragPx.coerceIn(-step, step) * 0.65f
+                        IntOffset(((index - position) * step + drag).roundToInt(), 0)
+                    }
+                    .width(itemWidth)
+                    .height(44.dp)
+                    .clickable(enabled = available) {
+                        if (active) latestActions.onOpenSheet(SheetKind.GRID) else latestActions.onModeSelect(mode)
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    if (mode == CamMode.TIME_LAPSE) "LAPSE" else mode.label,
+                    color = when {
+                        active -> CameraAccent
+                        !available -> Color.White.copy(alpha = 0.35f)
+                        else -> Color.White.copy(alpha = 0.86f)
+                    },
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1
+                )
             }
         }
     }
@@ -745,7 +748,7 @@ private fun Sheet26(state: CameraState, actions: CameraActions, modifier: Modifi
                     SheetKind.APERTURE, SheetKind.ACTION, SheetKind.CONFIG -> {
                         Column {
                             Text(
-                                "‹  Kontrol",
+                                "‹  Controls",
                                 color = Color.White.copy(alpha = 0.65f),
                                 fontSize = 13.sp,
                                 modifier = Modifier
@@ -832,7 +835,7 @@ private fun SheetGrid26(state: CameraState, actions: CameraActions) {
                 }
             } else {
                 SheetItem("ACTION", false,
-                    { state.toast = "Stabilisasi ACTION tidak didukung di perangkat ini" },
+                    { state.toast = "Action stabilization is not supported on this device" },
                     enabled = false) { c -> RunnerGlyph(c, Modifier.size(28.dp), off = true) }
             }
         }
@@ -863,7 +866,7 @@ private fun SheetGrid26(state: CameraState, actions: CameraActions) {
     // on the left, Grid label on the right, under a divider — collided
     // with the FLASH/ACTION tiles on the narrow beta device. There is no
     // header/footer row left to collide with anything.
-    items += SheetItem("PENGATURAN", false,
+    items += SheetItem("SETTINGS", false,
         {
             actions.onCloseSheet()
             state.settingsOpen = true
@@ -904,7 +907,7 @@ private fun SheetGrid26(state: CameraState, actions: CameraActions) {
             )
             Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 10.dp)) {
                 Text(
-                    "Intensitas blur latar",
+                    "Background blur intensity",
                     color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp
                 )
                 Spacer(Modifier.height(8.dp))
