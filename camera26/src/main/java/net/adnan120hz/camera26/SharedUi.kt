@@ -63,7 +63,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -299,8 +298,7 @@ fun QuickZoomButtons(
                                         val dx = change.position.x - change.previousPosition.x
                                         change.consume()
                                         if (dx != 0f) {
-                                            ratio = (ratio * exp(-dx / sensitivity))
-                                                .coerceIn(state.dialMin, state.dialMax)
+                                            ratio = zoomAfterDrag(ratio, dx, sensitivity, state.dialMin, state.dialMax)
                                             latestActions.onZoomDial(ratio)
                                         }
                                     }
@@ -825,7 +823,7 @@ fun ZoomDial(
             },
             onHorizontalDrag = { change, dx ->
                 change.consume()
-                ratio = (ratio * exp(-dx / sensitivity)).coerceIn(state.dialMin, state.dialMax)
+                ratio = zoomAfterDrag(ratio, dx, sensitivity, state.dialMin, state.dialMax)
                 zoom(ratio)
             }
         )
