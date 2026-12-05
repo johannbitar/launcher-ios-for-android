@@ -26,29 +26,30 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.cos
 import kotlin.math.sin
 
-val CameraAccent = Color(0xFF86F3D9)
+// Neutral optical glass: white highlights, charcoal shadows and iOS yellow.
+val CameraAccent = Color(0xFFFFD60A)
 
 val GlassPanelBrush = Brush.verticalGradient(
-    0f to Color(0xEC344A54),
-    0.14f to Color(0xD720333E),
-    0.62f to Color(0xEB10202C),
-    1f to Color(0xF0223740)
+    0f to Color(0xB3595959),
+    0.10f to Color(0xB3383838),
+    0.62f to Color(0xE51D1D1F),
+    1f to Color(0xF218181A)
 )
 val GlassPillBrush = Brush.verticalGradient(
-    0f to Color(0xC7516875),
-    0.20f to Color(0xAB263949),
-    0.78f to Color(0xC4192633),
-    1f to Color(0xD2324950)
+    0f to Color(0xA64A4A4A),
+    0.24f to Color(0xA6252527),
+    0.82f to Color(0xB31A1A1C),
+    1f to Color(0xCC303032)
 )
 val ActiveGlassBrush = Brush.verticalGradient(
-    listOf(Color(0xAF345C58), Color(0xDD17363E), Color(0xE32C5455))
+    listOf(Color(0xA6646466), Color(0xB3373739), Color(0xCC29292B))
 )
 val ControlDeckBrush = Brush.verticalGradient(
-    listOf(Color(0xFF1C3038), Color(0xFF0F1A24), Color(0xFF090F18))
+    listOf(Color.Black, Color.Black)
 )
-val GlassRim = Color(0x65C5F0F7)
-val GlassSheen = Color(0x26E5FAFF)
-val GlassButton = Color(0xED28404A)
+val GlassRim = Color(0x38FFFFFF)
+val GlassSheen = Color(0x20FFFFFF)
+val GlassButton = Color(0xCC303032)
 
 @Composable
 fun FlashGlyph(
