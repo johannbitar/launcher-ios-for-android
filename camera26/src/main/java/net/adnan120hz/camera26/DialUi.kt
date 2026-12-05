@@ -28,11 +28,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.cos
 import kotlin.math.ln
+import kotlin.math.exp
 import kotlin.math.sin
 
 internal fun zoomFraction(ratio: Float, min: Float, max: Float): Float =
     if (min > 0f && max > min) (ln(ratio.coerceIn(min, max) / min) / ln(max / min)).coerceIn(0f, 1f)
     else 0f
+
+/** Move ticks and zoom by a consistent multiplicative amount; never queue overscroll. */
+internal fun zoomAfterDrag(ratio: Float, dx: Float, sensitivity: Float, min: Float, max: Float): Float {
+    if (!min.isFinite() || !max.isFinite() || min <= 0f || max < min) return ratio
+    val start = if (ratio.isFinite()) ratio.coerceIn(min, max) else min
+    if (!dx.isFinite() || !sensitivity.isFinite() || sensitivity <= 0f) return start
+    return (start * exp(-dx / sensitivity)).coerceIn(min, max)
+}
 
 @Composable
 fun ArcDial(state: CameraState, modifier: Modifier = Modifier) {
