@@ -68,6 +68,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -652,8 +653,10 @@ private fun CameraScreenContent() {
 
     LaunchedEffect(controller) {
         snapshotFlow { state.zoomRatio }.conflate().collect {
+            // Send the newest ratio once per display frame, not once per touch sample.
+            // The wheel itself updates immediately in the draw phase.
+            withFrameNanos { }
             applyZoom()
-            delay(24)
         }
     }
 
@@ -870,6 +873,11 @@ private fun CameraScreenContent() {
             it.qualityName != EIGHT_K_QUALITY || (!eightKUnavailable && cameraId == null)
         }
         eightKProfile = formats?.eightK?.takeIf { !eightKUnavailable && cameraId == null }
+        state.eightKStatus = when {
+            eightKUnavailable -> "Android rejected the native 8K recording session on this device."
+            cameraId != null && !front -> "Select the main rear camera to check native 8K support."
+            else -> formats?.eightKStatus ?: "Could not read the camera's public recording capabilities."
+        }
         state.videoResOptions = options
         val preferred = if (!front && cameraId == null) state.savedQualityName else state.videoRes?.qualityName
         state.selectVideoFormat(
