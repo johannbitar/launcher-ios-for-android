@@ -652,10 +652,15 @@ private fun CameraScreenContent() {
     }
 
     LaunchedEffect(controller) {
+        var lastFrame = 0L
         snapshotFlow { state.zoomRatio }.conflate().collect {
-            // Send the newest ratio once per display frame, not once per touch sample.
-            // The wheel itself updates immediately in the draw phase.
-            withFrameNanos { }
+            // At most 60 camera commands per second, independent of touch or display refresh rate.
+            // The wheel itself still updates immediately on every pointer sample.
+            var frame = withFrameNanos { it }
+            while (frame - lastFrame < 16_000_000L) {
+                frame = withFrameNanos { it }
+            }
+            lastFrame = frame
             applyZoom()
         }
     }
@@ -787,10 +792,22 @@ private fun CameraScreenContent() {
             state.gridOn = !state.gridOn
             state.persistAll()
         },
+        onToggleAutoEnhance = {
+            if (state.mode == CamMode.PHOTO && state.autoExtAvailable && !takingPhoto && !state.isRecording) {
+                state.autoEnhance = !state.autoEnhance
+                if (state.autoEnhance) {
+                    state.hdrOn = false
+                    state.nightOn = false
+                    state.maxPhotoDetail = false
+                }
+                state.persistAll()
+            }
+        },
         onToggleNight = {
             if (state.mode == CamMode.PHOTO && state.nightExtAvailable && !takingPhoto && !state.isRecording) {
                 state.nightOn = !state.nightOn
                 if (state.nightOn) {
+                    state.autoEnhance = false
                     state.hdrOn = false
                     state.maxPhotoDetail = false
                 }
@@ -801,6 +818,7 @@ private fun CameraScreenContent() {
             if (!takingPhoto && !state.isRecording) {
                 state.hdrOn = !state.hdrOn
                 if (state.hdrOn) {
+                    state.autoEnhance = false
                     state.nightOn = false
                     state.maxPhotoDetail = false
                 }
@@ -814,6 +832,7 @@ private fun CameraScreenContent() {
                 } else {
                     state.maxPhotoDetail = !state.maxPhotoDetail
                     if (state.maxPhotoDetail) {
+                        state.autoEnhance = false
                         state.hdrOn = false
                         state.nightOn = false
                     }
@@ -886,6 +905,7 @@ private fun CameraScreenContent() {
         )
         state.nightExtAvailable = controller.extensionAvailable(front, cameraId, ExtensionMode.NIGHT)
         state.hdrExtAvailable = controller.extensionAvailable(front, cameraId, ExtensionMode.HDR)
+        state.autoExtAvailable = controller.extensionAvailable(front, cameraId, ExtensionMode.AUTO)
         state.bokehExtAvailable = controller.extensionAvailable(front, cameraId, ExtensionMode.BOKEH)
         probedCameraKey = cameraKey
     }
