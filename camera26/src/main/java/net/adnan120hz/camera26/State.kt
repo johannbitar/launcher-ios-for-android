@@ -15,17 +15,20 @@ import kotlin.math.roundToInt
 
 enum class CamMode(val label: String) {
     TIME_LAPSE("TIME-LAPSE"),
+    SLOW_MOTION("SLOW MOTION"),
     VIDEO("VIDEO"),
     PHOTO("PHOTO"),
     PORTRAIT("PORTRAIT"),
-    PANO("PANO")
+    PANO("PANO");
+
+    val recordsVideo: Boolean get() = this == VIDEO || this == SLOW_MOTION
 }
 
 enum class FlashSetting { OFF, AUTO, ON }
 
 enum class PhotoAspect { RATIO_4_3, RATIO_16_9, SQUARE }
 
-enum class SheetKind { NONE, GRID, FLASH, EXPOSURE, TIMER, ASPECT, RESOLUTION, FILTER, STYLES, APERTURE, ACTION, CONFIG, PHOTO_RESOLUTION }
+enum class SheetKind { NONE, GRID, FLASH, EXPOSURE, TIMER, ASPECT, RESOLUTION, FILTER, STYLES, APERTURE, ACTION, CONFIG, PHOTO_RESOLUTION, FRAME_RATE }
 
 data class VideoResOption(
     val label: String,
@@ -131,10 +134,6 @@ class CameraState(context: Context) {
     // Liquid Glass jelly-bubble on the selected capsule (idle = plain capsule).
     var carouselPressed by mutableStateOf(false)
 
-    // When a small capture aspect (4:3 / 1:1) letterboxes the preview, the
-    // expand (⤢) button flips the preview to full-bleed; capture is unaffected.
-    var previewFilled by mutableStateOf(false)
-
     var settingsOpen by mutableStateOf(false)
 
     var focusPoint by mutableStateOf<Offset?>(null)
@@ -149,6 +148,7 @@ class CameraState(context: Context) {
     var fastShutterActive by mutableStateOf(false)
     var lowLatencyPhoto by mutableStateOf(false)
     var computationalPhoto by mutableStateOf(false)
+    var steadyPhotos by mutableStateOf(prefs?.getBoolean("steady_photos", false) ?: false)
     var automaticTone by mutableStateOf(prefs?.getBoolean("automatic_tone", false) ?: false)
     var photoFormats by mutableStateOf(PhotoFormats())
     var photoResolution by mutableStateOf(prefs?.getInt("photo_resolution", 12) ?: 12)
@@ -163,6 +163,8 @@ class CameraState(context: Context) {
     var thumbBitmap by mutableStateOf<Bitmap?>(null)
     var thumbUri by mutableStateOf<Uri?>(null)
 
+    var hdrVideo by mutableStateOf(prefs?.getBoolean("video_hdr", false) ?: false)
+    var stabilizeVideo by mutableStateOf(prefs?.getBoolean("video_stabilization", true) ?: true)
     var detailVideo by mutableStateOf(prefs?.getBoolean("detail_video", false) ?: false)
     var videoResOptions by mutableStateOf<List<VideoResOption>>(emptyList())
     var videoCameraId by mutableStateOf<String?>(null)
@@ -174,8 +176,29 @@ class CameraState(context: Context) {
     var videoPreparing by mutableStateOf(false)
     var hardwareVideoStabilization by mutableStateOf(false)
     val frameRates: List<Int> get() = videoRes?.frameRates ?: listOf(30)
-    val isNativeVideo: Boolean get() = mode == CamMode.VIDEO && isNativeVideoQuality(videoRes?.qualityName)
+    val isNativeVideo: Boolean get() = mode.recordsVideo && isNativeVideoQuality(videoRes?.qualityName)
     var timeLapseQuality by mutableStateOf(prefs?.getString("timelapse_quality", "FHD"))
+    val ordinaryVideoFormats: List<VideoResOption>
+        get() = listOf("UHD", "FHD").mapNotNull { size ->
+            val hdr = if (hdrVideo) videoResOptions.firstOrNull {
+                it.qualityName.startsWith("${size}_") && it.dynamicRange != DynamicRange.SDR
+            } else null
+            hdr ?: videoResOptions.firstOrNull { it.qualityName == size }
+        }.ifEmpty { videoResOptions.filter { it.qualityName == "HD" } }
+    val highSpeedFormats: List<VideoResOption>
+        get() = videoResOptions.filter { it.qualityName.startsWith("HIGH_SPEED_") }
+
+    fun chooseVideoFormat(preferred: String?) {
+        val choices = when (mode) {
+            CamMode.SLOW_MOTION -> highSpeedFormats
+            CamMode.VIDEO -> ordinaryVideoFormats
+            else -> return
+        }
+        selectVideoFormat(choices.firstOrNull { it.qualityName == preferred }
+            ?: choices.firstOrNull { mode == CamMode.VIDEO && it.qualityName.substringBefore('_') == preferred?.substringBefore('_') }
+            ?: choices.firstOrNull())
+    }
+
     val timeLapseFormats: List<VideoResOption>
         get() = videoResOptions.filter { it.qualityName in listOf("FHD", "HD", "SD") }
     val timeLapseFormat: VideoResOption?
@@ -190,6 +213,7 @@ class CameraState(context: Context) {
     var capsReady by mutableStateOf(false)
     var nightExtAvailable by mutableStateOf(false)
     var bokehExtAvailable by mutableStateOf(false)
+    var softwarePortraitAvailable by mutableStateOf(false)
     var hdrExtAvailable by mutableStateOf(false)
     var autoExtAvailable by mutableStateOf(false)
     var hdrOn by mutableStateOf(prefs?.getBoolean("hdr_on", false) ?: false)
@@ -222,6 +246,13 @@ class CameraState(context: Context) {
     var portraitLightId by mutableStateOf(
         prefs?.getString("portrait_light", "natural") ?: "natural"
     )
+    internal val portraitBackdrop: PortraitBackdrop
+        get() = if (!softwarePortraitAvailable) PortraitBackdrop.BLUR else when (portraitLightId) {
+            "stage" -> PortraitBackdrop.STAGE
+            "stage_mono" -> PortraitBackdrop.STAGE_MONO
+            "high_key_mono" -> PortraitBackdrop.HIGH_KEY_MONO
+            else -> PortraitBackdrop.BLUR
+        }
     var micGranted by mutableStateOf(false)
     var micAsked by mutableStateOf(false)
     var bindError by mutableStateOf<String?>(null)
@@ -297,9 +328,10 @@ class CameraState(context: Context) {
      */
     fun modeAvailable(m: CamMode): Boolean = when (m) {
         CamMode.PHOTO, CamMode.VIDEO -> true
+        CamMode.SLOW_MOTION -> highSpeedFormats.isNotEmpty()
         // BOKEH extension when the OEM provides it, otherwise the real
         // ML Kit segmentation portrait pipeline.
-        CamMode.PORTRAIT -> bokehExtAvailable || PortraitFallback.available
+        CamMode.PORTRAIT -> bokehExtAvailable || softwarePortraitAvailable
         CamMode.TIME_LAPSE -> caps.timelapseAvailable
         CamMode.PANO -> true
     }
@@ -307,7 +339,7 @@ class CameraState(context: Context) {
     /** ExtensionMode to bind with, or NONE. Portrait=Bokeh, Night=Night extension. */
     val extensionMode: Int
         get() = when {
-            mode == CamMode.PORTRAIT && bokehExtAvailable -> ExtensionMode.BOKEH
+            mode == CamMode.PORTRAIT && bokehExtAvailable && portraitBackdrop == PortraitBackdrop.BLUR -> ExtensionMode.BOKEH
             nightOn && nightExtAvailable && mode == CamMode.PHOTO -> ExtensionMode.NIGHT
             hdrOn && hdrExtAvailable && mode == CamMode.PHOTO && !useMaxPhotoDetail -> ExtensionMode.HDR
             autoEnhance && autoExtAvailable && mode == CamMode.PHOTO && !useMaxPhotoDetail -> ExtensionMode.AUTO
@@ -315,7 +347,14 @@ class CameraState(context: Context) {
         }
 
     val dialMin: Float get() = (currentSessionRatio * sessionMinZoom).coerceAtLeast(0.1f)
-    val dialMax: Float get() = (currentSessionRatio * sessionMaxZoom).coerceAtLeast(dialMin)
+    val nativeZoomMax: Float get() = (currentSessionRatio * sessionMaxZoom).coerceAtLeast(dialMin)
+    val supportsExtendedPhotoZoom: Boolean
+        get() = mode == CamMode.PHOTO && !facingFront && !rawRequested && photoResolution == 12 &&
+            !useMaxPhotoDetail && extensionMode == ExtensionMode.NONE
+    val dialMax: Float get() = if (supportsExtendedPhotoZoom && !quickTake && !isRecording &&
+        !videoPreparing && nativeZoomMax >= 5f) maxOf(nativeZoomMax, 30f) else nativeZoomMax
+    val imageZoomScale: Float get() = if (supportsExtendedPhotoZoom && !quickTake && !isRecording &&
+        !videoPreparing) (zoomRatio / nativeZoomMax).coerceAtLeast(1f) else 1f
 
     val canSwitchLens: Boolean
         get() = !facingFront && !isNativeVideo && !isRecording && !videoPreparing &&
@@ -340,8 +379,7 @@ class CameraState(context: Context) {
         if (!canSwitchLens) return null
         val logical = LensSession(null, 1f, caps.baseEqMm, "1×")
         val separate = caps.backSessions.firstOrNull { kotlin.math.abs(it.ratio - stop) < 0.015f }
-        val servedByLogical = stop in caps.logicalMinZoomRatio..caps.logicalMaxZoomRatio &&
-            (stop <= 2f || caps.physicalLensRatios.any { kotlin.math.abs(it - stop) < 0.1f })
+        val servedByLogical = stop in caps.logicalMinZoomRatio..caps.logicalMaxZoomRatio
         return if (servedByLogical) logical else separate
     }
 
@@ -363,7 +401,10 @@ class CameraState(context: Context) {
             .putBoolean("live_glass", liveGlass)
             .putBoolean("fast_shutter", fastShutter)
             .putInt("photo_resolution", photoResolution)
+            .putBoolean("steady_photos", steadyPhotos)
             .putBoolean("automatic_tone", automaticTone)
+            .putBoolean("video_hdr", hdrVideo)
+            .putBoolean("video_stabilization", stabilizeVideo)
             .putBoolean("detail_video", detailVideo)
             .putInt("fps", fps)
             .putString("video_quality", savedQualityName)

@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.PixelCopy
 import android.view.SurfaceView
+import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import androidx.annotation.RequiresApi
@@ -27,9 +28,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import kotlin.coroutines.resume
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -56,28 +59,35 @@ internal fun rememberPreviewGlass(
                 delay(144)
                 continue
             }
-            val surface = view.findPreviewSurface()
-            if (surface != null && surface.holder.surface.isValid && surface.width > 0 && surface.height > 0) {
-                val width = surface.width
-                val height = surface.height
-                surface.getLocationInWindow(location)
+            val preview = view.findPreviewOutput()
+            if (preview != null && preview.width > 0 && preview.height > 0) {
+                preview.getLocationInWindow(location)
                 val origin = Offset(location[0].toFloat(), location[1].toFloat())
-                copyPreview(surface, width, height, handler)?.let {
-                    value = PreviewGlassFrame(it, origin, width, height)
+                val image = when (preview) {
+                    is SurfaceView -> if (preview.holder.surface.isValid) copyPreview(preview, preview.width, preview.height, handler) else null
+                    is TextureView -> if (preview.isAvailable) {
+                        val longest = maxOf(preview.width, preview.height)
+                        runCatching {
+                            preview.getBitmap((preview.width * 112 / longest).coerceAtLeast(1),
+                                (preview.height * 112 / longest).coerceAtLeast(1))
+                        }.getOrNull()
+                    } else null
+                    else -> null
                 }
+                if (image != null) value = PreviewGlassFrame(image, origin, preview.width, preview.height)
             } else {
                 value = null
             }
-            // Realtime highlights belong to the UI; the camera sample has a separate budget.
-            delay(144)
+            // A single small sample feeds every visible glass control.
+            delay(175)
         }
     }
 }
 
-private fun View.findPreviewSurface(): SurfaceView? {
-    if (this is SurfaceView) return this
+private fun View.findPreviewOutput(): View? {
+    if (this is SurfaceView || this is TextureView) return this
     if (this is ViewGroup) {
-        for (i in 0 until childCount) getChildAt(i).findPreviewSurface()?.let { return it }
+        for (i in 0 until childCount) getChildAt(i).findPreviewOutput()?.let { return it }
     }
     return null
 }
@@ -124,13 +134,21 @@ internal fun Modifier.previewGlass(radius: Dp): Modifier {
             sampledGlass(shader, sample, position, size.width, size.height, corner)
         } else {
             Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.19f),
-                0.08f to Color(0x9E2C2C2C),
-                1f to Color(0x9E131313)
+                0f to Color.White.copy(alpha = 0.20f),
+                0.12f to Color.Black.copy(alpha = 0.26f),
+                0.80f to Color.Black.copy(alpha = 0.31f),
+                1f to Color.White.copy(alpha = 0.10f)
             )
         }
+        val rim = Brush.verticalGradient(
+            0f to Color.White.copy(alpha = 0.42f),
+            0.42f to Color.White.copy(alpha = 0.08f),
+            1f to Color.White.copy(alpha = 0.20f)
+        )
+        val radiusPx = CornerRadius(corner)
         onDrawBehind {
-            drawRoundRect(brush, cornerRadius = CornerRadius(corner))
+            drawRoundRect(brush, cornerRadius = radiusPx)
+            drawRoundRect(rim, cornerRadius = radiusPx, style = Stroke(1.dp.toPx()))
         }
     }
 }
@@ -148,8 +166,8 @@ private fun createGlassShader(): RuntimeShader = RuntimeShader(
             float2 center = extent * 0.5;
             float2 q = abs(p - center) - (center - radius);
             float edge = radius - (length(max(q, 0.0)) + min(max(q.x,q.y),0.0));
-            float rim = 1.0 - smoothstep(0.0, 4.0, edge);
-            float2 bend = (center - p) / max(center, float2(1.0)) * rim * 5.0;
+            float rim = 1.0 - smoothstep(0.0, 7.0, edge);
+            float2 bend = (center - p) / max(center, float2(1.0)) * rim * 9.0;
             float2 uv = (p + origin + bend) * sampleScale;
             half3 base = preview.eval(uv).rgb * 0.36;
             base += (preview.eval(uv + float2(1.35, 0.0)).rgb +
@@ -157,9 +175,10 @@ private fun createGlassShader(): RuntimeShader = RuntimeShader(
                      preview.eval(uv + float2(0.0, 1.35)).rgb +
                      preview.eval(uv - float2(0.0, 1.35)).rgb) * 0.16;
             half light = dot(base, half3(0.2126, 0.7152, 0.0722));
-            half3 shaded = base * half(0.82 - 0.56 * smoothstep(0.15, 0.75, light));
-            half gloss = half(rim * (0.055 + 0.19 * (1.0 - p.y / max(extent.y, 1.0))));
-            return half4(shaded + gloss, 1.0);
+            half3 shaded = base * half(0.96 - 0.57 * smoothstep(0.22, 0.88, light));
+            half gloss = half(rim * (0.025 + 0.16 * (1.0 - p.y / max(extent.y, 1.0))));
+            half opacity = half(0.82 + 0.16 * smoothstep(0.20, 0.74, light));
+            return half4((shaded + gloss) * opacity, opacity);
         }
         """.trimIndent()
     )

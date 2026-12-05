@@ -98,18 +98,14 @@ val FilterPresets: List<GradePreset> = listOf(
 /** One Portrait lighting effect. [real] = it truly grades the capture on this platform. */
 data class PortraitLight(val preset: GradePreset, val real: Boolean)
 
-/**
- * Portrait lighting effects (iOS names). Natural / Studio / Contour are real
- * colour-grade looks baked into the captured portrait via the shared grade
- * pipeline. Stage Light and Stage Light Mono need true relighting / subject
- * relighting we cannot do honestly yet, so they render dimmed & unusable.
- */
+/** Graded looks run with either portrait backend. Backdrop looks require segmentation. */
 val PortraitLights: List<PortraitLight> = listOf(
     PortraitLight(GradePreset("natural", "Natural Light", 1.0f, 1.0f, 0f), real = true),
     PortraitLight(GradePreset("studio", "Studio Light", 1.03f, 1.07f, 4f, lift = 0.05f), real = true),
     PortraitLight(GradePreset("contour", "Contour Light", 1.0f, 1.18f, 0f), real = true),
     PortraitLight(GradePreset("stage", "Stage Light", 1.0f, 1.0f, 0f), real = false),
-    PortraitLight(GradePreset("stage_mono", "Stage Light Mono", 0f, 1.1f, 0f), real = false)
+    PortraitLight(GradePreset("stage_mono", "Stage Light Mono", 0f, 1.1f, 0f), real = false),
+    PortraitLight(GradePreset("high_key_mono", "High-Key Light Mono", 0f, 1.0f, 0f), real = false)
 )
 
 /** iOS Photographic Styles (same names as the iOS style picker). */

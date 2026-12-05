@@ -1,0 +1,16 @@
+# Aperture Camera 2.5.0 visual reference
+
+This reference compares the supplied build-12 screenshots and Aperture’s rendered build-13 screens with verified iOS 27 interaction references. Aperture uses independent typography, glyphs and control geometry. Apple screenshots remain in the linked originals.
+
+| Interface area | Verified iOS 27 reference | Aperture build 13 |
+| --- | --- | --- |
+| Viewfinder and grid | The framing occupies the camera content region, with controls above the scene and optional guides. | The largest matching framing rectangle shares coordinates with grid lines and metering. The shutter, review thumbnail and mode rail live on a separate compact deck. |
+| Glass and toolbar | Apple describes the clear material as a control layer that allows the background to remain visible and asks for dimming where needed for contrast. | Aperture uses clear neutral controls with sampled refraction, edge highlights and brightness-dependent contrast. Its toolbar uses its own grouping, icon proportions and rounded edges. |
+| Lens stops and zoom wheel | Tap preset magnifications, pinch the scene, or hold and drag the zoom control. | Compact stops expand to a centered curved scale. The same pointer controls both states. Estimated digital magnification above the public limit is identified directly. The photo shutter and mode swipes remain separate. |
+| Video formats | Apple’s video guide shows independent access to resolution and frames per second. Advanced format choices live in camera settings. | Separate format and fps panels show only the active mode’s choices. HDR and bitrate are settings. Slow Motion has its own family of compatible profiles. |
+| QuickTake and lock | Apple documents shutter hold, slide up to zoom, slide sideways to lock, and release to end an unlocked take. | Aperture uses separate pointer ownership for a held shutter, simultaneous pinch and lock. The operating state follows recording callbacks. |
+| Portrait lighting | Apple documents selecting portrait effects on supported hardware and previewing lighting choices. | Aperture’s compact lighting strip exposes supported looks. The segmentation effects render after capture, with the primary portrait preserved when the subject mask cannot be established. |
+| Exposure, modes and status | Apple’s Camera guide documents focus/exposure controls, a mode gesture and contextual settings. | Tap-to-focus and hold-to-lock stay inside the active frame. Horizontal swipes are separate from the dial gesture. A transient banner leaves the shutter usable. |
+| Photo resolution | Current iOS 27 references document direct access to photo controls, including file format and resolution on supported devices. | The menu shows actual active dimensions and a 4:3 reset for the everyday path. Higher-resolution controls appear only when a matching source is available. |
+
+References · [Camera basics in iOS 27](https://support.apple.com/guide/iphone/camera-basics-iph263472f78/27/ios/27) · [Video and QuickTake in iOS 27](https://support.apple.com/en-ca/guide/iphone/iph61f49e4bb/27/ios/27) · [Apple clear material guidance](https://developer.apple.com/design/human-interface-guidelines/materials) · [iOS 27 Camera release screenshots](https://www.macrumors.com/how-to/ios-set-up-controls-camera-app/)

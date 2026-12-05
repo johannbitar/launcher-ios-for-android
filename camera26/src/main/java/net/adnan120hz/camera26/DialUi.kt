@@ -29,7 +29,7 @@ import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.sin
 
-internal val ZoomWheelHeight = 96.dp
+internal val ZoomWheelHeight = 82.dp
 internal const val ZOOM_WHEEL_RADIUS_SCALE = 1.64f
 internal const val ZOOM_WHEEL_SWEEP_DEGREES = 102f
 
@@ -51,19 +51,24 @@ internal fun zoomAfterDrag(ratio: Float, dx: Float, sensitivity: Float, min: Flo
 
 @Composable
 fun ArcDial(state: CameraState, modifier: Modifier = Modifier) {
-    val shape = RoundedCornerShape(22.dp)
-    val label by remember(state) { derivedStateOf { formatZoomValue(state.zoomRatio) } }
+    val shape = RoundedCornerShape(34.dp)
+    val label by remember(state) {
+        derivedStateOf {
+            formatZoomValue(state.zoomRatio) + if (state.imageZoomScale > 1f) " digital" else ""
+        }
+    }
     val textMeasurer = rememberTextMeasurer()
     val min = state.dialMin
     val max = state.dialMax
-    val stops = state.quickStops().filter { it in min..max }
+    val stops = (state.quickStops() + listOf(5f, 10f, 15f, 20f, 30f))
+        .distinctBy { (it * 10).toInt() }.filter { it in min..max }.sorted()
     Box(
         modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
             .height(ZoomWheelHeight)
             .clip(shape)
-            .previewGlass(22.dp)
+            .previewGlass(34.dp)
             .drawWithCache {
                 val center = Offset(size.width / 2f, size.height * 2.05f)
                 val radius = size.height * ZOOM_WHEEL_RADIUS_SCALE
@@ -101,10 +106,18 @@ fun ArcDial(state: CameraState, modifier: Modifier = Modifier) {
                             )
                         }
                     }
+                    var previousLabelEnd = 0f
+                    val labelGap = 7.dp.toPx()
                     for ((angle, layout) in markers) {
-                        val position = at(angle - shift, radius - 26.dp.toPx())
-                        if (position.x > 15.dp.toPx() && position.x < size.width - 15.dp.toPx()) {
-                            drawText(layout, topLeft = position - Offset(layout.size.width / 2f, layout.size.height / 2f))
+                        val position = at(angle - shift, radius - 25.dp.toPx())
+                        val left = position.x - layout.size.width / 2f
+                        val right = left + layout.size.width
+                        if (left >= previousLabelEnd + labelGap && right <= size.width - labelGap &&
+                            position.y + layout.size.height / 2f <= size.height &&
+                            kotlin.math.abs(position.x - center.x) >= 16.dp.toPx()
+                        ) {
+                            drawText(layout, topLeft = Offset(left, position.y - layout.size.height / 2f))
+                            previousLabelEnd = right
                         }
                     }
                     drawLine(

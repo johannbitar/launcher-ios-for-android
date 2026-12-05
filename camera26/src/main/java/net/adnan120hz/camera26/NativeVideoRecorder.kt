@@ -147,7 +147,10 @@ internal class NativeVideoRecorder(
 
     @Suppress("DEPRECATION")
     private fun prepareRecording(audio: Boolean, rotationDegrees: Int): RecordingFile {
-        val name = SimpleDateFormat("'VID_'yyyyMMdd_HHmmss_SSS'.mp4'", Locale.US).format(Date())
+        val slowMotion = profile.highSpeedPreviewRate != null
+        val withAudio = audio && !slowMotion
+        val prefix = if (slowMotion) "SLOW_" else "VID_"
+        val name = prefix + SimpleDateFormat("yyyyMMdd_HHmmss_SSS'.mp4'", Locale.US).format(Date())
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, name)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
@@ -164,13 +167,14 @@ internal class NativeVideoRecorder(
             val media = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(app) else MediaRecorder()
             recorder = media
             media.setVideoSource(MediaRecorder.VideoSource.SURFACE)
-            if (audio) media.setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
+            if (withAudio) media.setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
             media.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             media.setVideoEncoder(profile.encoder)
             media.setVideoSize(profile.size.width, profile.size.height)
-            media.setVideoFrameRate(profile.fps)
+            if (slowMotion) media.setCaptureRate(profile.fps.toDouble())
+            media.setVideoFrameRate(if (slowMotion) 30 else profile.fps)
             media.setVideoEncodingBitRate(profile.bitrate)
-            if (audio) {
+            if (withAudio) {
                 media.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 media.setAudioEncodingBitRate(160_000)
                 media.setAudioSamplingRate(48_000)

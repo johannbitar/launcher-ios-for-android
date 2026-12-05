@@ -100,6 +100,8 @@ class CameraActions(
     val onToggleRaw: () -> Unit = {},
     val onPhotoResolution: (Int) -> Unit = {},
     val onCopyCameraReport: () -> Unit = {},
+    val onPortraitLight: (String) -> Unit = {},
+    val onShutterPress: () -> Unit = {},
     val onThumbnailTap: () -> Unit,
     /** Cancel an in-progress panorama sweep (guide ✕). Default: no-op. */
     val onPanoCancel: () -> Unit = {}
@@ -130,7 +132,7 @@ fun ShutterButton(
                 role = Role.Button
                 contentDescription = when {
                     recording -> "Stop capture"
-                    state.mode == CamMode.VIDEO -> "Record video"
+                    state.mode.recordsVideo -> "Record video"
                     else -> "Take photo"
                 }
                 onClick {
@@ -141,6 +143,7 @@ fun ShutterButton(
             .pointerInput(state) {
                 awaitEachGesture {
                     val down = awaitFirstDown()
+                    latestActions.onShutterPress()
                     down.consume()
                     val canHold = state.mode == CamMode.PHOTO && !state.isRecording && !state.videoPreparing
                     val lockDistance = ((size.width * 0.9f).coerceAtLeast(56.dp.toPx()))
@@ -220,7 +223,7 @@ fun ShutterButton(
             )
         }
         val innerColor =
-            if (state.mode == CamMode.VIDEO ||
+            if (state.mode.recordsVideo ||
                 state.mode == CamMode.TIME_LAPSE || recording
             ) Color(0xFFFF4D48) else Color(0xFFF8F8F7)
         Box(
@@ -289,8 +292,10 @@ private fun QuickZoomButtons(state: CameraState, actions: CameraActions) {
             .padding(horizontal = 3.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        val nearest = stops.minByOrNull { abs(kotlin.math.ln(state.zoomRatio / it)) }
         stops.forEach { stop ->
-            val active = abs(state.zoomRatio - stop) < 0.05f
+            val active = stop == nearest
+            val display = if (active) formatZoomValue(state.zoomRatio) else formatRatioLabel(stop)
             Box(
                 Modifier
                     .size(43.dp, 44.dp)
@@ -300,7 +305,7 @@ private fun QuickZoomButtons(state: CameraState, actions: CameraActions) {
                     .clickable { actions.onZoomTo(stop) },
                 contentAlignment = Alignment.Center
             ) {
-                Text(formatRatioLabel(stop), color = if (active) CameraAccent else Color.White,
+                Text(display, color = if (active) CameraAccent else Color.White,
                     fontSize = 12.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
             }
         }
@@ -510,7 +515,7 @@ fun SubPanelContent(kind: SheetKind, state: CameraState, actions: CameraActions)
         Spacer(Modifier.height(12.dp))
         when (kind) {
             SheetKind.FLASH -> {
-                if (state.mode == CamMode.VIDEO) {
+                if (state.mode.recordsVideo) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OptionChip("Off", !state.videoTorch) {
                             if (state.videoTorch) {
@@ -759,72 +764,81 @@ private fun ConfigPanel(state: CameraState) {
     }
 }
 
+internal fun videoDisplayLabel(format: VideoResOption, mode: CamMode): String = when {
+    mode == CamMode.SLOW_MOTION -> format.label.substringBefore(" ·")
+    format.qualityName.startsWith("UHD") -> "4K"
+    format.qualityName.startsWith("FHD") -> "HD"
+    else -> format.label
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ResolutionCard(state: CameraState, actions: CameraActions, modifier: Modifier = Modifier) {
-    val timeLapse = state.mode == CamMode.TIME_LAPSE
-    val formats = if (timeLapse) state.timeLapseFormats else state.videoResOptions
-    val selected = if (timeLapse) state.timeLapseFormat else state.videoRes
+    val rates = state.sheet == SheetKind.FRAME_RATE
+    val formats = when (state.mode) {
+        CamMode.TIME_LAPSE -> state.timeLapseFormats
+        CamMode.SLOW_MOTION -> state.highSpeedFormats
+        else -> state.ordinaryVideoFormats
+    }
+    val selected = if (state.mode == CamMode.TIME_LAPSE) state.timeLapseFormat else state.videoRes
     Column(
-        modifier
-            .clip(RoundedCornerShape(24.dp))
-            .background(GlassPanelBrush)
-            .border(1.dp, GlassRim, RoundedCornerShape(24.dp))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        modifier.clip(RoundedCornerShape(16.dp)).previewGlass(16.dp)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Text("Resolution", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            val ordered = formats.sortedBy { if (it.qualityName == EIGHT_K_QUALITY) 0 else 1 }
-            for (format in ordered) {
-                OptionChip(format.label, selected?.qualityName == format.qualityName) {
-                    actions.onVideoRes(format)
-                }
-            }
-        }
-        if (!timeLapse && selected != null) {
-            Text("Frame rate", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(if (rates) "Frame rate" else "Resolution", color = Color.White,
+            fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            if (rates && state.mode == CamMode.SLOW_MOTION) {
+                formats.filter { videoDisplayLabel(it, state.mode) == selected?.let { current -> videoDisplayLabel(current, state.mode) } }
+                    .forEach { candidate ->
+                        val fps = candidate.frameRates.first()
+                        OptionChip("$fps fps", candidate == selected) {
+                            actions.onVideoRes(candidate)
+                            actions.onCloseSheet()
+                        }
+                    }
+            } else if (rates) {
                 state.frameRates.forEach { fps ->
-                    OptionChip(if (fps == 0) "Auto" else "$fps fps", state.fps == fps) { actions.onFps(fps) }
+                    OptionChip(if (fps == 0) "Auto" else "$fps fps", state.fps == fps) {
+                        actions.onFps(fps)
+                        actions.onCloseSheet()
+                    }
+                }
+            } else {
+                formats.distinctBy { videoDisplayLabel(it, state.mode) }.forEach { format ->
+                    OptionChip(videoDisplayLabel(format, state.mode),
+                        selected?.let { videoDisplayLabel(it, state.mode) } == videoDisplayLabel(format, state.mode)) {
+                        actions.onVideoRes(format)
+                        actions.onCloseSheet()
+                    }
                 }
             }
         }
-        if (!timeLapse && selected?.detailBitrate != null) {
-            OptionChip("Higher bitrate", state.detailVideo, actions.onToggleVideoDetail)
-        }
-        if (formats.isEmpty()) {
-            Text("Video formats are unavailable for this lens.", color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
-        }
-        if (!timeLapse) {
-            if (!state.facingFront && formats.none { it.qualityName == EIGHT_K_QUALITY }) {
-                Text(state.eightKStatus, color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
-            }
-            OptionChip("Copy camera report", false, actions.onCopyCameraReport)
-        }
+        if (formats.isEmpty()) Text("Checking formats…", color = Color.White, fontSize = 12.sp)
     }
 }
 
 @Composable
 internal fun PhotoResolutionCard(state: CameraState, actions: CameraActions, modifier: Modifier = Modifier) {
     Column(
-        modifier.clip(RoundedCornerShape(24.dp)).background(GlassPanelBrush).padding(16.dp),
+        modifier.clip(RoundedCornerShape(16.dp)).previewGlass(16.dp).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text("Photo resolution", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         val current = state.boundPhotoSize
         if (current != null) {
-            val label = if (state.computationalPhoto) "Sensor source" else "Current capture"
-            Text("$label · ${current.width} × ${current.height}", color = Color.LightGray, fontSize = 12.sp)
+            val scale = state.imageZoomScale
+            val side = minOf(current.width, current.height)
+            val width = ((if (state.aspect == PhotoAspect.SQUARE) side else current.width) / scale).toInt()
+            val height = ((if (state.aspect == PhotoAspect.SQUARE) side else current.height) / scale).toInt()
+            Text("${width} × ${height} · ${String.format(Locale.US, "%.1f", width.toLong() * height / 1e6)} MP",
+                color = Color.White, fontSize = 12.sp)
         }
         val everyday = state.photoFormats.everyday
         val everydayLabel = everyday?.let { "${(it.width.toLong() * it.height / 1e6).roundToInt()} MP" }
             ?: "Everyday"
-        OptionChip(everydayLabel, state.photoResolution == 12 || state.photoFormats.sizeFor(state.photoResolution) == null) {
+        OptionChip("4:3 · $everydayLabel", state.aspect == PhotoAspect.RATIO_4_3 && (state.photoResolution == 12 || state.photoFormats.sizeFor(state.photoResolution) == null)) {
             actions.onPhotoResolution(12)
         }
         for (megapixels in listOf(24, 50)) {
@@ -835,12 +849,6 @@ internal fun PhotoResolutionCard(state: CameraState, actions: CameraActions, mod
                     actions.onPhotoResolution(megapixels)
                 }
                 Text("${output.width} × ${output.height} at 4:3", color = Color.LightGray, fontSize = 12.sp)
-            } else {
-                Text(
-                    if (output == null) "$megapixels MP · Unavailable on this camera"
-                    else "$megapixels MP · Use 4:3 with photo edits off",
-                    color = Color.White.copy(alpha = 0.63f), fontSize = 12.sp
-                )
             }
         }
     }
@@ -857,7 +865,7 @@ internal fun ZoomControls(state: CameraState, actions: CameraActions) {
                 if (state.dialMax <= state.dialMin) return@awaitEachGesture
 
                 var initialDelta = 0f
-                val adjusting = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                val adjusting = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis.coerceAtMost(290L)) {
                     do {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         val touch = event.changes.firstOrNull { it.id == down.id }
@@ -907,7 +915,15 @@ internal fun ZoomControls(state: CameraState, actions: CameraActions) {
         },
         contentAlignment = Alignment.Center
     ) {
-        if (state.dialVisible) ArcDial(state) else QuickZoomButtons(state, actions)
+        val inspecting = androidx.compose.ui.platform.LocalInspectionMode.current
+        if (inspecting) {
+            if (state.dialVisible) ArcDial(state) else QuickZoomButtons(state, actions)
+        } else {
+            androidx.compose.animation.Crossfade(state.dialVisible, label = "zoom controls",
+                animationSpec = spring(dampingRatio = 0.93f, stiffness = Spring.StiffnessMedium)) { expanded ->
+                if (expanded) ArcDial(state) else QuickZoomButtons(state, actions)
+            }
+        }
     }
 }
 
@@ -1007,7 +1023,7 @@ fun GradeLabelWithDots(kind: SheetKind, state: CameraState) {
     val activeId = if (kind == SheetKind.STYLES) state.styleId else state.filterId
     val activeIdx = presets.indexOfFirst { it.id == activeId }
     val label = presets.getOrNull(activeIdx)?.label?.uppercase()
-        ?: if (kind == SheetKind.STYLES) "STANDARD" else "TANPA FILTER"
+        ?: if (kind == SheetKind.STYLES) "STANDARD" else "NO FILTER"
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         if (kind == SheetKind.STYLES) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

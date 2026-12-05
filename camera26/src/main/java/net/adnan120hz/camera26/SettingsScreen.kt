@@ -114,6 +114,14 @@ fun CameraSettingsScreen(state: CameraState, onBack: () -> Unit, onCopyReport: (
                     state.persistAll()
                 }
                 CameraSettingSwitch(
+                    "Steady-scene noise reduction",
+                    "Save a separate two-frame JPEG when alignment succeeds. In Photo, turn off flash and use 4:3 on the rear camera.",
+                    state.steadyPhotos
+                ) {
+                    state.steadyPhotos = it
+                    state.persistAll()
+                }
+                CameraSettingSwitch(
                     "Automatic tone",
                     "Save a separate, gently corrected copy of suitable backlit JPEGs.",
                     state.automaticTone
@@ -126,8 +134,36 @@ fun CameraSettingsScreen(state: CameraState, onBack: () -> Unit, onCopyReport: (
                     state.persistAll()
                 }
                 CameraSettingSwitch(
-                    "Measure performance", "Include window frame timing in the copied camera report", state.measurePerformance
+                    "Measure performance", "Start a fresh set of shutter, frame and lens timing samples.", state.measurePerformance
                 ) { state.measurePerformance = it }
+            }
+            val canHdr = state.videoResOptions.any { it.dynamicRange != androidx.camera.core.DynamicRange.SDR }
+            val canStabilize = state.caps.videoStabilization || state.hardwareVideoStabilization
+            val canRaiseBitrate = state.videoResOptions.any { it.detailBitrate != null }
+            if (canHdr || canStabilize || canRaiseBitrate) {
+                Spacer(Modifier.height(16.dp))
+                SettingsSectionTitle("VIDEO")
+                SettingsCardBox {
+                    if (canHdr) CameraSettingSwitch(
+                        "HDR video", "Use the available 10-bit profile for the selected resolution.", state.hdrVideo
+                    ) {
+                        state.hdrVideo = it
+                        state.persistAll()
+                    }
+                    if (canStabilize) CameraSettingSwitch(
+                        "Hardware stabilization", "Use the camera's recording stabilization when available.",
+                        state.stabilizeVideo
+                    ) {
+                        state.stabilizeVideo = it
+                        state.persistAll()
+                    }
+                    if (canRaiseBitrate) CameraSettingSwitch(
+                        "Higher bitrate", "Request a higher bitrate for supported standard video profiles.", state.detailVideo
+                    ) {
+                        state.detailVideo = it
+                        state.persistAll()
+                    }
+                }
             }
             Text(
                 "Copy camera and timing report",

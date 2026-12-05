@@ -65,6 +65,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
@@ -77,21 +80,9 @@ import kotlinx.coroutines.launch
  * The live preview always ends at the top of this strip; CameraScreen
  * reserves exactly this much room so shutter and pills sit on black.
  */
-internal const val BOTTOM_STRIP_HEIGHT_DP = 136f
+internal const val BOTTOM_STRIP_HEIGHT_DP = 128f
 
-/** Extra strip height while the PORTRAIT lighting wheel rides the strip. */
-internal const val PORTRAIT_BAR_HEIGHT_DP = 80f
-
-/**
- * Real height (dp, excluding nav inset) of the bottom control strip for
- * the current state. The preview region must be computed from THIS (not
- * the bare constant) or the preview creeps up behind the top pill band
- * whenever the strip grows (Portrait wheel) — the missing top black band.
- */
-internal fun bottomStripHeightDp(state: CameraState): Float =
-    BOTTOM_STRIP_HEIGHT_DP + if (
-        state.mode == CamMode.PORTRAIT && state.sheet == SheetKind.NONE
-    ) PORTRAIT_BAR_HEIGHT_DP else 0f
+internal fun bottomStripHeightDp(): Float = BOTTOM_STRIP_HEIGHT_DP
 
 @Composable
 private fun GlassPill(
@@ -123,8 +114,7 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                     state.mode == CamMode.PORTRAIT || state.mode == CamMode.TIME_LAPSE
                 val previewArea = previewAreaDp(
                     aspect = state.aspect,
-                    filled = state.previewFilled,
-                    letterboxedMode = letterboxedMode,
+                            letterboxedMode = letterboxedMode,
                     screenW = maxWidth.value,
                     screenH = maxHeight.value
                 )
@@ -146,24 +136,24 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                     ) {
                         // Format pill for the video family: "HD RES  30 FPS"
                         // (SLO-MO shows its real frame rate, e.g. 240 FPS).
-                        val videoFamily = state.mode == CamMode.VIDEO ||
+                        val videoFamily = state.mode.recordsVideo ||
                             state.mode == CamMode.TIME_LAPSE
                         Column {
                             if (videoFamily && !state.isRecording && !state.timelapseRunning &&
                                 !state.videoPreparing
                             ) {
                                 val timeLapse = state.mode == CamMode.TIME_LAPSE
-                                val label = if (timeLapse) state.timeLapseFormat?.label else state.videoRes?.label
-                                GlassPill(Modifier.height(42.dp).clickable { actions.onOpenSheet(SheetKind.RESOLUTION) }) {
-                                    Text(
-                                        label ?: "Formats", color = Color.White,
-                                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1
-                                    )
-                                    if (label != null) {
-                                        Spacer(Modifier.width(8.dp))
-                                        val fps = if (timeLapse) 30 else state.fps
-                                        Text(if (fps == 0) "Auto fps" else "$fps fps",
-                                            color = CameraAccent, fontSize = 11.sp, maxLines = 1)
+                                val format = if (timeLapse) state.timeLapseFormat else state.videoRes
+                                val label = format?.let { videoDisplayLabel(it, state.mode) } ?: "Format"
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    GlassPill(Modifier.height(44.dp).clickable { actions.onOpenSheet(SheetKind.RESOLUTION) }, hPad = 11.dp) {
+                                        Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    if (!timeLapse && format != null) {
+                                        GlassPill(Modifier.height(44.dp).clickable { actions.onOpenSheet(SheetKind.FRAME_RATE) }, hPad = 11.dp) {
+                                            Text(if (state.fps == 0) "Auto" else "${state.fps} fps",
+                                                color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                        }
                                     }
                                 }
                             } else if (state.mode == CamMode.PHOTO) {
@@ -189,6 +179,7 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                                     hPad = 12.dp
                                 ) {
                                     val label = when {
+                                        state.imageZoomScale > 1f -> "Digital crop"
                                         resolutionLabel == "Photo" -> qualityLabel ?: resolutionLabel
                                         qualityLabel == "RAW DNG" -> "$resolutionLabel RAW"
                                         else -> resolutionLabel
@@ -216,7 +207,7 @@ fun Controls26(state: CameraState, actions: CameraActions) {
 
                         Column(horizontalAlignment = Alignment.End) {
                             GlassPill(hPad = 6.dp, vPad = 1.dp) {
-                                val videoFamilyPill = state.mode == CamMode.VIDEO ||
+                                val videoFamilyPill = state.mode.recordsVideo ||
                                     state.mode == CamMode.TIME_LAPSE
                                 if (!videoFamilyPill && state.nightExtAvailable) {
                                     Box(
@@ -238,9 +229,9 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                                         )
                                     }
                                 }
-                                run {
+                                if (state.mode != CamMode.SLOW_MOTION) {
                                     val flashColor = when {
-                                        state.mode == CamMode.VIDEO ->
+                                        state.mode.recordsVideo ->
                                             if (state.videoTorch) CameraAccent else Color.White
                                         state.flash == FlashSetting.OFF -> Color.White
                                         else -> CameraAccent
@@ -249,7 +240,7 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                                         Modifier
                                             .size(40.dp)
                                             .clickable {
-                                                if (state.mode == CamMode.VIDEO) {
+                                                if (state.mode.recordsVideo) {
                                                     val wasOn = state.videoTorch
                                                     actions.onToggleTorch()
                                                     state.showBanner(
@@ -264,8 +255,8 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                                         FlashGlyph(
                                             flashColor,
                                             Modifier.size(20.dp),
-                                            off = state.mode != CamMode.VIDEO && state.flash == FlashSetting.OFF,
-                                            auto = state.mode != CamMode.VIDEO && state.flash == FlashSetting.AUTO
+                                            off = !state.mode.recordsVideo && state.flash == FlashSetting.OFF,
+                                            auto = !state.mode.recordsVideo && state.flash == FlashSetting.AUTO
                                         )
                                     }
                                 }
@@ -303,7 +294,7 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                     }
 
                     AnimatedVisibility(
-                        visible = state.sheet == SheetKind.RESOLUTION,
+                        visible = state.sheet == SheetKind.RESOLUTION || state.sheet == SheetKind.FRAME_RATE,
                         enter = if (inspection) EnterTransition.None
                         else slideInVertically(SheetEnterSpec) { -it } + fadeIn(),
                         exit = if (inspection) ExitTransition.None
@@ -325,24 +316,11 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                         .padding(bottom = 10.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    ZoomControls(state, actions)
-                    // Expand (⤢): front camera only (user rule) — never on
-                    // the back camera's zoom row. Flips the letterboxed
-                    // preview to full-bleed; capture is unaffected.
-                    if (state.facingFront && !state.dialVisible) {
-                        Box(
-                            Modifier
-                                .align(Alignment.CenterEnd)
-                                .padding(end = 18.dp)
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(GlassPillBrush)
-                                .border(1.dp, GlassRim, CircleShape)
-                                .clickable { state.previewFilled = !state.previewFilled },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            ExpandGlyph(Color.White, Modifier.size(19.dp))
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (state.mode == CamMode.PORTRAIT && state.sheet == SheetKind.NONE && !state.dialVisible) {
+                            PortraitLightBar(state, actions)
                         }
+                        ZoomControls(state, actions)
                     }
                 }
                 // PANO: the iOS-style sweep guide rides the preview centre.
@@ -356,11 +334,9 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                     .fillMaxWidth()
                     .background(ControlDeckBrush)
                     .navigationBarsPadding()
-                    .padding(bottom = 8.dp)
+                    .height(BOTTOM_STRIP_HEIGHT_DP.dp)
+                    .padding(bottom = 4.dp)
             ) {
-                if (state.mode == CamMode.PORTRAIT && state.sheet == SheetKind.NONE) {
-                    PortraitLightBar(state)
-                }
                 Box(
                     Modifier.fillMaxWidth().padding(horizontal = 28.dp).padding(top = 6.dp),
                     contentAlignment = Alignment.Center
@@ -579,7 +555,8 @@ internal fun nextAvailableModeIndex(
 
 @Composable
 private fun ModeRail(state: CameraState, actions: CameraActions) {
-    val modes = CamMode.entries
+    val modes = CamMode.entries.filter { state.modeAvailable(it) || it == state.mode }
+    val latestModes by rememberUpdatedState(modes)
     val latestActions by rememberUpdatedState(actions)
     val scope = rememberCoroutineScope()
     var settleJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -610,11 +587,12 @@ private fun ModeRail(state: CameraState, actions: CameraActions) {
                     },
                     onDragEnd = {
                         if (abs(swipe) >= 24.dp.toPx()) {
-                            val from = modes.indexOf(state.mode)
-                            val target = nextAvailableModeIndex(modes, from, if (swipe < 0) 1 else -1) {
+                            val availableModes = latestModes
+                            val from = availableModes.indexOf(state.mode)
+                            val target = nextAvailableModeIndex(availableModes, from, if (swipe < 0) 1 else -1) {
                                 state.modeAvailable(it)
                             }
-                            if (target != from) latestActions.onModeSelect(modes[target])
+                            if (target != from) latestActions.onModeSelect(availableModes[target])
                         }
                         finish()
                     },
@@ -653,13 +631,18 @@ private fun ModeRail(state: CameraState, actions: CameraActions) {
                     Modifier
                         .weight(1f)
                         .fillMaxHeight()
+                        .semantics { contentDescription = mode.label.lowercase().replaceFirstChar { it.uppercase() } }
                         .clickable(enabled = available) {
                             if (active) actions.onOpenSheet(SheetKind.GRID) else actions.onModeSelect(mode)
                         },
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        if (mode == CamMode.TIME_LAPSE) "Lapse" else mode.label.lowercase().replaceFirstChar { it.uppercase() },
+                        when (mode) {
+                            CamMode.TIME_LAPSE -> "Lapse"
+                            CamMode.SLOW_MOTION -> "Slow"
+                            else -> mode.label.lowercase().replaceFirstChar { it.uppercase() }
+                        },
                         color = when {
                             active -> CameraAccent
                             !available -> Color.White.copy(alpha = 0.35f)
@@ -687,7 +670,7 @@ private data class SheetItem(
 private fun Sheet26(state: CameraState, actions: CameraActions, modifier: Modifier = Modifier) {
     val inspection = LocalInspectionMode.current
     val visible = state.sheet != SheetKind.NONE && state.sheet != SheetKind.RESOLUTION &&
-        state.sheet != SheetKind.PHOTO_RESOLUTION
+        state.sheet != SheetKind.PHOTO_RESOLUTION && state.sheet != SheetKind.FRAME_RATE
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
@@ -930,79 +913,32 @@ private fun SheetGrid26(state: CameraState, actions: CameraActions) {
     }
 }
 
-/**
- * PORTRAIT lighting wheel: a curved arc of dots over the shutter with the
- * cube glyph at the selected effect and the yellow effect-name label above
- * (iOS 26 reference). Effects that truly grade the capture (Natural /
- * Studio / Contour) are selectable; Stage looks need real relighting and
- * stay honestly dimmed.
- */
 @Composable
-private fun PortraitLightBar(state: CameraState) {
-    val lights = PortraitLights
-    val selIdx = lights.indexOfFirst { it.preset.id == state.portraitLightId }
-        .coerceAtLeast(0)
+private fun PortraitLightBar(state: CameraState, actions: CameraActions) {
+    val lights = PortraitLights.filter { it.real || state.softwarePortraitAvailable }
+    val selected = lights.firstOrNull { it.preset.id == state.portraitLightId } ?: lights.first()
     Column(
-        Modifier.fillMaxWidth().padding(top = 4.dp),
+        Modifier.padding(bottom = 6.dp).clip(RoundedCornerShape(18.dp)).previewGlass(18.dp)
+            .padding(start = 6.dp, end = 6.dp, top = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(
-            Modifier
-                .clip(RoundedCornerShape(50))
-                .background(CameraAccent)
-                .padding(horizontal = 12.dp, vertical = 4.dp)
-        ) {
-            Text(
-                lights[selIdx].preset.label.uppercase(),
-                color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Bold
-            )
-        }
-        Box(Modifier.width(240.dp).height(52.dp)) {
-            lights.forEachIndexed { i, light ->
-                val frac = if (lights.size > 1) i / (lights.size - 1f) else 0.5f
-                val xDp = (14 + frac * 196).dp
-                val yDp = (30 - kotlin.math.sin(Math.PI * frac).toFloat() * 20).dp
-                val selected = i == selIdx
+        Text(selected.preset.label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Row {
+            lights.forEach { light ->
+                val isSelected = light == selected
                 Box(
-                    Modifier
-                        .offset(x = xDp, y = yDp)
-                        .size(if (selected) 34.dp else 22.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (selected) Color(0xFF3A3A3E) else Color.Transparent
-                        )
-                        .border(
-                            if (selected) 1.dp else 0.dp,
-                            if (selected) CameraAccent.copy(alpha = 0.8f) else Color.Transparent,
-                            CircleShape
-                        )
-                        .clickable {
-                            if (light.real) {
-                                state.portraitLightId = light.preset.id
-                                state.persistAll()
-                                // 2.0.0 item 8: no status banner here —
-                                // the wheel's own yellow label already names
-                                // the selected light; the banner duplicated
-                                // it ("CONTOUR LIGHT" twice on screen).
-                            } else {
-                                state.toast =
-                                    "${light.preset.label} is unavailable on this device."
-                            }
-                        },
+                    Modifier.size(44.dp).clip(CircleShape)
+                        .semantics {
+                            contentDescription = light.preset.label
+                            this.selected = isSelected
+                        }
+                        .clickable { actions.onPortraitLight(light.preset.id) },
                     contentAlignment = Alignment.Center
                 ) {
-                    if (selected) {
-                        CubeGlyph(CameraAccent, Modifier.size(19.dp))
-                    } else {
-                        Box(
-                            Modifier
-                                .size(9.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (light.real) Color.White.copy(alpha = 0.85f)
-                                    else Color.White.copy(alpha = 0.30f)
-                                )
-                        )
+                    Box(Modifier.size(26.dp).clip(CircleShape)
+                        .background(if (isSelected) Color.White.copy(alpha = 0.28f) else Color.Transparent),
+                        contentAlignment = Alignment.Center) {
+                        CubeGlyph(Color.White.copy(alpha = if (isSelected) 1f else 0.7f), Modifier.size(15.dp))
                     }
                 }
             }

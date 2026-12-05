@@ -82,6 +82,7 @@ class CameraUiScreenshotTest {
         )
         capsReady = true
         bokehExtAvailable = true
+        softwarePortraitAvailable = true
         nightExtAvailable = true
         hdrExtAvailable = true
         exposureMin = -6
@@ -192,10 +193,9 @@ class CameraUiScreenshotTest {
         // Preview region: screen minus the state-dependent black control
         // strip and the simulated 48dp navigation bar — mirrors the
         // production layout, where the shutter/pill sit on the strip.
-        val regionH = cfg.screenHeightDp.toFloat() - bottomStripHeightDp(state) - 48f
+        val regionH = cfg.screenHeightDp.toFloat() - bottomStripHeightDp() - 48f
         val area = previewAreaDp(
             aspect = state.aspect,
-            filled = state.previewFilled,
             letterboxedMode = letterboxedMode,
             screenW = cfg.screenWidthDp.toFloat(),
             screenH = regionH
@@ -216,6 +216,7 @@ class CameraUiScreenshotTest {
                             )
                         )
                 )
+                if (state.gridOn) CameraGrid(Modifier.align(Alignment.BottomCenter).size(area.first.dp, area.second.dp))
             }
             // 48dp here simulates the real navigation-bar inset the
             // production UI applies via WindowInsets.navigationBars.
@@ -260,6 +261,7 @@ class CameraUiScreenshotTest {
         // the whole region at this aspect and the bands vanished.
         val state = baseState(paparazzi.context).apply {
             aspect = PhotoAspect.RATIO_16_9
+            gridOn = true
         }
         paparazzi.snapshot { Harness(state) }
     }
@@ -269,8 +271,16 @@ class CameraUiScreenshotTest {
         // The dial stops at the camera's reported max zoom.
         val state = baseState(paparazzi.context).apply {
             dialVisible = true
+            sessionMaxZoom = 10f
             zoomRatio = 30f
         }
+        org.junit.Assert.assertEquals(30f, state.dialMax, 0.01f)
+        org.junit.Assert.assertEquals(3f, state.imageZoomScale, 0.01f)
+        org.junit.Assert.assertNull(state.pickedLens(4f)?.cameraId)
+        state.quickTake = true
+        org.junit.Assert.assertEquals(10f, state.dialMax, 0.01f)
+        org.junit.Assert.assertEquals(1f, state.imageZoomScale, 0.01f)
+        state.quickTake = false
         paparazzi.snapshot { Harness(state) }
     }
 
@@ -312,6 +322,15 @@ class CameraUiScreenshotTest {
             eightKStatus = "Android exposes no 7680 × 4320 recording stream for this lens."
             selectVideoFormat(videoResOptions.first())
             sheet = SheetKind.RESOLUTION
+        }
+        paparazzi.snapshot { Harness(state) }
+    }
+
+    @Test fun frameRatePicker() {
+        val state = baseState(paparazzi.context).apply {
+            mode = CamMode.VIDEO
+            selectVideoFormat(videoResOptions.first())
+            sheet = SheetKind.FRAME_RATE
         }
         paparazzi.snapshot { Harness(state) }
     }
@@ -589,10 +608,9 @@ class CameraUiScreenshotTest {
         val cfg = LocalConfiguration.current
         val letterboxedMode = state.mode == CamMode.PHOTO || state.mode == CamMode.PORTRAIT ||
             state.mode == CamMode.TIME_LAPSE
-        val regionH = cfg.screenHeightDp.toFloat() - bottomStripHeightDp(state) - 48f
+        val regionH = cfg.screenHeightDp.toFloat() - bottomStripHeightDp() - 48f
         val area = previewAreaDp(
             aspect = state.aspect,
-            filled = state.previewFilled,
             letterboxedMode = letterboxedMode,
             screenW = cfg.screenWidthDp.toFloat(),
             screenH = regionH

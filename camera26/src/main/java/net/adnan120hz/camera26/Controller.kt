@@ -17,6 +17,8 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Range
 import android.view.Surface
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -86,6 +88,8 @@ class CameraController(private val context: Context) {
     private var recording: Recording? = null
     private val zoomRequests = ZoomRequests()
     internal val zoomTiming = ZoomTiming()
+    internal val frames = CameraFrames()
+    private val cameraScreenStarted = SystemClock.elapsedRealtimeNanos()
 
     private val captureIo = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val processingExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -136,6 +140,7 @@ class CameraController(private val context: Context) {
         } catch (e: Throwable) { /* already unbound */ }
         camera = null
         zoomRequests.reset()
+        frames.endSession()
         imageCapture = null
         videoCapture = null
         fastShutterActive = false
@@ -215,6 +220,7 @@ class CameraController(private val context: Context) {
         raw: Boolean = false,
         quickTakeOnly: Boolean = false,
         videoBitrate: Int? = null,
+        useHardwareStabilization: Boolean = true,
         requestFastShutter: Boolean = false,
         requestZsl: Boolean = false,
         everydayPhotoSize: android.util.Size? = null,
@@ -232,7 +238,7 @@ class CameraController(private val context: Context) {
             extension: Int = ExtensionMode.NONE,
             photo: Boolean = includePhoto,
             video: Boolean = includeVideo,
-            stabilize: Boolean = true,
+            stabilize: Boolean = useHardwareStabilization,
             ultraHdr: Boolean = false,
             fastShutter: Boolean = false
         ): Boolean = bindOnce(
@@ -280,14 +286,14 @@ class CameraController(private val context: Context) {
             if (includePhoto && includeVideo && attempt(base, video = false, ultraHdr = true)) return true
         }
         if (attempt(base)) return true
-        if (includeVideo && attempt(base, stabilize = false)) return true
+        if (includeVideo && useHardwareStabilization && attempt(base, stabilize = false)) return true
         if (includePhoto && includeVideo && attempt(base, video = false)) return true
         if (sessionCameraId != null && attempt(default)) return true
         // A preview alone cannot fulfill a Video binding.
         return includePhoto && includeVideo && attempt(default, video = false)
     }
 
-    @androidx.annotation.OptIn(ExperimentalZeroShutterLag::class)
+    @androidx.annotation.OptIn(ExperimentalZeroShutterLag::class, ExperimentalCamera2Interop::class)
     private fun bindOnce(
         provider: ProcessCameraProvider,
         owner: LifecycleOwner,
@@ -319,6 +325,11 @@ class CameraController(private val context: Context) {
             }
             val aspectStrategy = AspectRatioStrategy(ratio, AspectRatioStrategy.FALLBACK_RULE_AUTO)
             val preview = Preview.Builder()
+                .apply {
+                    if (extension == ExtensionMode.NONE) {
+                        Camera2Interop.Extender(this).setSessionCaptureCallback(frames.newSession(cameraScreenStarted))
+                    }
+                }
                 .setResolutionSelector(
                     ResolutionSelector.Builder().setAspectRatioStrategy(aspectStrategy).build()
                 )
@@ -475,7 +486,11 @@ class CameraController(private val context: Context) {
             } else {
                 builder.setAutoCancelDuration(4, TimeUnit.SECONDS)
             }
-            cam.cameraControl.startFocusAndMetering(builder.build())
+            val start = if (frames.enabled) SystemClock.elapsedRealtimeNanos() else 0L
+            val outcome = cam.cameraControl.startFocusAndMetering(builder.build())
+            if (start > 0L) outcome.addListener({
+                if (runCatching { outcome.get().isFocusSuccessful }.getOrDefault(false)) frames.focusCompleted(start)
+            }, mainExecutor)
         } catch (e: Throwable) { /* metering unsupported */ }
     }
 
@@ -489,8 +504,10 @@ class CameraController(private val context: Context) {
 
     internal fun takePhoto(
         squareCrop: Boolean,
+        cropZoom: Float = 1f,
         gradeMatrix: FloatArray? = null,
         portraitStrength: Float? = null,
+        portraitBackdrop: PortraitBackdrop = PortraitBackdrop.BLUR,
         photoConfig: PhotoConfig? = null,
         balanced: Boolean = false,
         timing: PhotoTiming.Shot,
@@ -503,7 +520,7 @@ class CameraController(private val context: Context) {
             takeBalancedPhoto(capture, timing, onSaved, onError, onNotice)
             return
         }
-        val needsBitmap = squareCrop || gradeMatrix != null || portraitStrength != null ||
+        val needsBitmap = cropZoom > 1f || squareCrop || gradeMatrix != null || portraitStrength != null ||
             (photoConfig != null && !photoConfig.isNeutral)
         if (!needsBitmap) {
             val output = ImageCapture.OutputFileOptions.Builder(
@@ -548,11 +565,17 @@ class CameraController(private val context: Context) {
                     }
                     val savedUri = try {
                         runCatching {
+                            if (cropZoom > 1f) transform { source ->
+                                val width = (source.width / cropZoom).toInt().coerceAtLeast(1)
+                                val height = (source.height / cropZoom).toInt().coerceAtLeast(1)
+                                Bitmap.createBitmap(source, (source.width - width) / 2, (source.height - height) / 2, width, height)
+                            }
                             if (squareCrop) transform(::cropBitmapToSquare)
                             if (gradeMatrix != null) transform { applyGrade(it, gradeMatrix) }
                             if (photoConfig != null && !photoConfig.isNeutral) {
                                 transform { PhotoConfigProcessor.apply(it, photoConfig) }
                             }
+                            timing.processed = SystemClock.elapsedRealtimeNanos()
                             saveProcessedPhoto(owned)
                         }.getOrNull()
                     } finally {
@@ -570,12 +593,12 @@ class CameraController(private val context: Context) {
                 if (portraitStrength == null) {
                     finish(bitmap)
                 } else {
-                    PortraitProcessor.process(bitmap, portraitStrength) { portrait ->
+                    PortraitProcessor.process(bitmap, portraitStrength, portraitBackdrop) { portrait ->
                         val subject = portrait ?: bitmap
                         if (subject !== bitmap) bitmap.recycle()
                         try {
                             processingExecutor.execute {
-                                finish(subject, if (portrait == null) "Subject not detected. Saved without background blur." else null)
+                                finish(subject, if (portrait == null) "No clear foreground detected. Saved the original look." else null)
                             }
                         } catch (_: java.util.concurrent.RejectedExecutionException) {
                             subject.recycle()
@@ -655,6 +678,52 @@ class CameraController(private val context: Context) {
         })
     }
 
+    fun enqueueSteadyPhoto(original: Uri, onSaved: (Uri) -> Unit) {
+        val capture = imageCapture ?: return
+        val power = context.getSystemService(android.os.PowerManager::class.java)
+        if ((power?.currentThermalStatus ?: 0) >= android.os.PowerManager.THERMAL_STATUS_SEVERE ||
+            !toneBusy.compareAndSet(false, true)
+        ) return
+        val file = File(context.cacheDir, "steady-${SystemClock.elapsedRealtimeNanos()}.jpg")
+        fun finish() {
+            file.delete()
+            toneBusy.set(false)
+        }
+        try {
+            val target = ImageCapture.OutputFileOptions.Builder(file).build()
+            capture.takePicture(target, mainExecutor, object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                    try {
+                        toneExecutor.execute {
+                            try {
+                                val result = SteadyPhoto.createCompanion(context, original, file) ?: return@execute
+                                try {
+                                    saveProcessedPhoto(result, "STEADY")?.let { uri -> mainExecutor.execute { onSaved(uri) } }
+                                } finally {
+                                    result.recycle()
+                                }
+                            } catch (_: Exception) {
+                                // The primary camera JPEG is already published.
+                            } catch (_: OutOfMemoryError) {
+                                // Keep the primary JPEG when memory pressure changes mid-decode.
+                            } finally {
+                                finish()
+                            }
+                        }
+                    } catch (_: java.util.concurrent.RejectedExecutionException) {
+                        finish()
+                    }
+                }
+
+                override fun onError(exception: ImageCaptureException) {
+                    finish()
+                }
+            })
+        } catch (_: Exception) {
+            finish()
+        }
+    }
+
     fun enqueueAutomaticTone(original: Uri, onSaved: (Uri) -> Unit) {
         val power = context.getSystemService(android.os.PowerManager::class.java)
         if ((power?.currentThermalStatus ?: 0) >= android.os.PowerManager.THERMAL_STATUS_SEVERE ||
@@ -699,14 +768,21 @@ class CameraController(private val context: Context) {
 
     private fun imageProxyToBitmap(image: ImageProxy): Bitmap {
         val bitmap = image.toBitmap()
+        val crop = image.cropRect
+        val safeCrop = crop.left >= 0 && crop.top >= 0 && crop.right <= bitmap.width &&
+            crop.bottom <= bitmap.height && crop.width() > 0 && crop.height() > 0
         val rotation = image.imageInfo.rotationDegrees
-        if (rotation == 0) return bitmap
-        val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
-        return try {
-            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-        } finally {
+        val matrix = if (rotation == 0) null else Matrix().apply { postRotate(rotation.toFloat()) }
+        if (!safeCrop && matrix == null) return bitmap
+        val converted = try {
+            Bitmap.createBitmap(bitmap, if (safeCrop) crop.left else 0, if (safeCrop) crop.top else 0,
+                if (safeCrop) crop.width() else bitmap.width, if (safeCrop) crop.height() else bitmap.height, matrix, true)
+        } catch (error: Throwable) {
             bitmap.recycle()
+            throw error
         }
+        if (converted !== bitmap) bitmap.recycle()
+        return converted
     }
 
     /** Apply a real colour grade (FILTER / STYLES) to the captured photo. */
