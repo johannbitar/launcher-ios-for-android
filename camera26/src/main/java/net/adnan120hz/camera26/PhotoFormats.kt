@@ -38,11 +38,11 @@ internal fun nativePhotoFormats(
         size.height > 0 && kotlin.math.abs(size.width.toDouble() / size.height - 4.0 / 3.0) < 0.035
     val normal = normalJpeg.filter(::fourByThree)
     val eligible = (normal + highJpeg.filter(::fourByThree)).distinct()
-    val native24 = eligible.filter { pixels(it) in 22_800_000L..25_200_000L }.maxByOrNull(::pixels)
+    val native24 = eligible.filter { pixels(it) in 23_500_000L..24_499_999L }.maxByOrNull(::pixels)
     return PhotoFormats(
         everyday = normal.filter { pixels(it) <= 12_800_000L }.maxByOrNull(::pixels) ?: normal.minByOrNull(::pixels),
         native24 = native24,
-        native50 = eligible.filter { pixels(it) in 47_500_000L..52_500_000L }.maxByOrNull(::pixels),
+        native50 = eligible.filter { pixels(it) in 49_500_000L..50_499_999L }.maxByOrNull(::pixels),
         balancedSource = if (native24 == null) eligible
             .filter {
                 it.width >= balancedPhotoSize.width && it.height >= balancedPhotoSize.height &&

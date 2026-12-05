@@ -324,6 +324,8 @@ class CameraUiScreenshotTest {
         org.junit.Assert.assertNull(samsung.sizeFor(24))
         org.junit.Assert.assertNull(samsung.sizeFor(50))
         org.junit.Assert.assertNull(balancedOutputFor(everyday.width, everyday.height))
+        val fortyEightMp = android.util.Size(8000, 6000)
+        org.junit.Assert.assertNull(nativePhotoFormats(listOf(everyday), listOf(fortyEightMp)).sizeFor(50))
         val formats = nativePhotoFormats(listOf(everyday), listOf(high))
         org.junit.Assert.assertEquals(high, formats.sizeFor(24))
         org.junit.Assert.assertEquals(high, formats.sizeFor(50))
