@@ -39,7 +39,8 @@ internal data class EightKProfile(
 
 internal data class CameraVideoFormats(
     val options: List<VideoResOption>,
-    val eightK: EightKProfile?
+    val eightK: EightKProfile?,
+    val eightKStatus: String = "8K support not yet checked."
 )
 
 internal fun readVideoFormats(context: Context, info: CameraInfo): CameraVideoFormats {
@@ -73,9 +74,16 @@ internal fun readVideoFormats(context: Context, info: CameraInfo): CameraVideoFo
         VideoResOption(label, name, rates.ifEmpty { listOf(0) })
     }
 
-    val eightK = if (chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK) {
-        runCatching { findEightKProfile(cameraId, chars, aeRanges) }.getOrNull()
+    val eightKReasons = mutableListOf<String>()
+    val rear = chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+    val eightK = if (rear) {
+        findEightKProfile(cameraId, chars, aeRanges, eightKReasons)
     } else null
+    val eightKStatus = when {
+        eightK != null -> "Native 7680 × 4320 at ${eightK.fps} fps reported; recording still needs a successful session."
+        !rear -> "8K is not exposed for the front camera."
+        else -> "Camera $cameraId: " + eightKReasons.joinToString(" • ")
+    }
     val hlgQualities = runCatching { capabilities.getSupportedQualities(DynamicRange.HLG_10_BIT) }.getOrDefault(emptyList())
     val hdr = listOf("UHD" to Quality.UHD, "FHD" to Quality.FHD).mapNotNull { (name, quality) ->
         val standard = options.firstOrNull { it.qualityName == name } ?: return@mapNotNull null
@@ -84,21 +92,37 @@ internal fun readVideoFormats(context: Context, info: CameraInfo): CameraVideoFo
     }
     return CameraVideoFormats(
         options + hdr + listOfNotNull(eightK?.let { VideoResOption("8K", EIGHT_K_QUALITY, listOf(it.fps)) }),
-        eightK
+        eightK,
+        eightKStatus
     )
 }
 
 private fun findEightKProfile(
     cameraId: String,
     chars: CameraCharacteristics,
-    aeRanges: Array<out Range<Int>>
+    aeRanges: Array<out Range<Int>>,
+    reasons: MutableList<String>
 ): EightKProfile? {
-    val regular = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
-    readEightKProfile(cameraId, chars, aeRanges, regular, false)?.let { return it }
-    if (Build.VERSION.SDK_INT < 31) return null
-    val maximum = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION)
-        ?: return null
-    return readEightKProfile(cameraId, chars, aeRanges, maximum, true)
+    fun probe(map: StreamConfigurationMap?, maximum: Boolean): EightKProfile? {
+        val label = if (maximum) "Max-resolution map" else "Standard map"
+        if (map == null) {
+            reasons += "$label not exposed"
+            return null
+        }
+        return runCatching {
+            readEightKProfile(cameraId, chars, aeRanges, map, maximum) { reason ->
+                reasons += "$label: $reason"
+            }
+        }.getOrElse {
+            reasons += "$label: capability query failed"
+            null
+        }
+    }
+    probe(chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP), false)?.let { return it }
+    if (Build.VERSION.SDK_INT >= 31) {
+        probe(chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION), true)?.let { return it }
+    }
+    return null
 }
 
 private fun readEightKProfile(
@@ -106,16 +130,20 @@ private fun readEightKProfile(
     chars: CameraCharacteristics,
     aeRanges: Array<out Range<Int>>,
     map: StreamConfigurationMap,
-    maximumSensorResolution: Boolean
+    maximumSensorResolution: Boolean,
+    onReject: (String) -> Unit
 ): EightKProfile? {
+    fun reject(reason: String): EightKProfile? { onReject(reason); return null }
     val size = Size(7680, 4320)
-    if (size !in map.getOutputSizes(MediaRecorder::class.java).orEmpty()) return null
+    if (size !in map.getOutputSizes(MediaRecorder::class.java).orEmpty()) {
+        return reject("no public 7680 × 4320 recorder output")
+    }
     val previewSize = map.getOutputSizes(SurfaceTexture::class.java).orEmpty()
         .filter { it.width <= 1280 && it.height <= 720 }
         .minByOrNull {
             kotlin.math.abs(it.width.toDouble() / it.height - 16.0 / 9.0) * 10_000.0 +
                 (1280 - it.width)
-        } ?: return null
+        } ?: return reject("no compatible preview stream")
     val declared = if (Build.VERSION.SDK_INT >= 31) {
         runCatching { CamcorderProfile.getAll(cameraId, CamcorderProfile.QUALITY_8KUHD) }
             .getOrNull()?.videoProfiles?.firstOrNull { it.width == size.width && it.height == size.height }
@@ -123,15 +151,18 @@ private fun readEightKProfile(
     } else null
     val duration = map.getOutputMinFrameDuration(MediaRecorder::class.java, size)
     val fps = declared?.frameRate ?: run {
-        if (duration <= 0L) return null
+        if (duration <= 0L) return reject("no usable 8K timing/profile information")
         val reportedFps = (1_000_000_000.0 / duration).roundToInt()
         listOf(30, 24).firstOrNull { it <= reportedFps && aeRanges.any { range -> range.upper == it } }
-            ?: return null
+            ?: return reject("no supported 24/30 fps 8K stream")
     }
-    if (fps <= 0 || (duration > 0 && 1_000_000_000.0 / duration < fps - 0.5)) return null
+    if (fps <= 0 || (duration > 0 && 1_000_000_000.0 / duration < fps - 0.5)) {
+        return reject("declared frame rate exceeds stream limit")
+    }
     val aeRange = aeRanges.filter { it.upper == fps }.maxByOrNull { it.lower }
-        ?: return null
-    val codec = findVideoEncoder(size, fps, declared?.codec) ?: return null
+        ?: return reject("no compatible auto-exposure frame-rate range")
+    val codec = findVideoEncoder(size, fps, declared?.codec)
+        ?: return reject("no hardware H.264/HEVC encoder for native 8K at $fps fps")
     val bitrate = (declared?.bitrate ?: 100_000_000).coerceIn(codec.bitrateRange.lower, codec.bitrateRange.upper)
     val maxZoom = if (Build.VERSION.SDK_INT >= 30) {
         chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.upper
