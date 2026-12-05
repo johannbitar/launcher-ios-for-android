@@ -172,7 +172,8 @@ private fun readEightKProfile(
     val declared = if (Build.VERSION.SDK_INT >= 31) {
         runCatching { CamcorderProfile.getAll(cameraId, CamcorderProfile.QUALITY_8KUHD) }
             .getOrNull()?.videoProfiles?.firstOrNull {
-                it.width == size.width && it.height == size.height && it.bitDepth == 8
+                it.width == size.width && it.height == size.height &&
+                    (Build.VERSION.SDK_INT < 33 || it.bitDepth == 8)
             }
             ?.let { RecorderProfile(it.frameRate, it.codec, it.bitrate) }
     } else null
