@@ -23,4 +23,30 @@ class CameraZoomTest {
     fun fixedLensProducesAValidWheelPosition() {
         assertEquals(0f, zoomFraction(1f, 1f, 1f), 0f)
     }
+    @Test
+    fun dragIsIndependentOfTouchSampleFrequency() {
+        val single = zoomAfterDrag(2f, -90f, 148f, 0.6f, 30f)
+        val first = zoomAfterDrag(2f, -30f, 148f, 0.6f, 30f)
+        val second = zoomAfterDrag(first, -30f, 148f, 0.6f, 30f)
+        val third = zoomAfterDrag(second, -30f, 148f, 0.6f, 30f)
+        assertEquals(single, third, 0.0001f)
+    }
+
+    @Test
+    fun reversingAtZoomLimitRespondsImmediately() {
+        val atMax = zoomAfterDrag(2f, -10000f, 148f, 0.6f, 30f)
+        assertEquals(30f, atMax, 0f)
+        val reversed = zoomAfterDrag(atMax, 10f, 148f, 0.6f, 30f)
+        org.junit.Assert.assertTrue(reversed < atMax)
+        val atMin = zoomAfterDrag(reversed, 10000f, 148f, 0.6f, 30f)
+        assertEquals(0.6f, atMin, 0f)
+        org.junit.Assert.assertTrue(zoomAfterDrag(atMin, -10f, 148f, 0.6f, 30f) > atMin)
+    }
+
+    @Test
+    fun invalidPointerSamplesDoNotCorruptZoom() {
+        assertEquals(2f, zoomAfterDrag(2f, Float.NaN, 148f, 0.6f, 30f), 0f)
+        assertEquals(2f, zoomAfterDrag(2f, 10f, 0f, 0.6f, 30f), 0f)
+        assertEquals(1f, zoomAfterDrag(1f, -100f, 148f, 1f, 1f), 0f)
+    }
 }
