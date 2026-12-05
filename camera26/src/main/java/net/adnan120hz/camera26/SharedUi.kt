@@ -791,10 +791,9 @@ fun ResolutionCard(state: CameraState, actions: CameraActions, modifier: Modifie
         }
         if (formats.isEmpty()) {
             Text("Video formats are unavailable for this lens.", color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
-        } else if (!timeLapse && !state.facingFront && state.desiredSessionId == null &&
-            formats.none { it.qualityName == EIGHT_K_QUALITY }
-        ) {
-            Text("8K is unavailable through this camera session.", color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
+        }
+        if (!timeLapse && formats.none { it.qualityName == EIGHT_K_QUALITY }) {
+            Text(state.eightKStatus, color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
         }
     }
 }
