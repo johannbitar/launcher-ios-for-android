@@ -106,8 +106,7 @@ private fun GlassPill(
     Row(
         modifier
             .clip(RoundedCornerShape(50))
-            .background(GlassPillBrush)
-            .border(1.dp, GlassRim, RoundedCornerShape(50))
+            .previewGlass(60.dp)
             .padding(horizontal = hPad, vertical = vPad),
         verticalAlignment = Alignment.CenterVertically,
         content = content
@@ -188,6 +187,7 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                             } else if (state.mode == CamMode.PHOTO) {
                                 val qualityLabel = when {
                                     !state.sessionBound -> null
+                                    state.rawRequested && state.rawAvailable && state.uneditedPhoto -> "RAW DNG"
                                     state.useMaxPhotoDetail -> "Max detail"
                                     state.ultraHdrActive -> "Ultra HDR"
                                     state.appliedExtension == androidx.camera.extensions.ExtensionMode.AUTO -> "Auto scene"
@@ -370,7 +370,20 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                         state, actions,
                         dottedRing = state.mode == CamMode.TIME_LAPSE && !state.timelapseRunning
                     )
-                    FlipButton(actions, Modifier.align(Alignment.CenterEnd))
+                    if (state.quickTake) {
+                        Text(
+                            when {
+                                state.quickTakeLocked -> "Locked"
+                                state.quickTakeLockArmed -> "Release to lock"
+                                else -> "Slide to lock"
+                            },
+                            modifier = Modifier.align(Alignment.CenterEnd).width(66.dp),
+                            color = if (state.quickTakeLockArmed) Color.White else Color.LightGray,
+                            fontSize = 11.sp
+                        )
+                    } else {
+                        FlipButton(actions, Modifier.align(Alignment.CenterEnd))
+                    }
                 }
                 Box(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 2.dp),
@@ -771,6 +784,11 @@ private fun SheetGrid26(state: CameraState, actions: CameraActions) {
     when (state.mode) {
         CamMode.PHOTO -> {
             items += flashItem
+            if (state.rawAvailable && state.uneditedPhoto) {
+                items += SheetItem("RAW", state.rawRequested, actions.onToggleRaw) { c ->
+                    AspectGlyph(c, "DNG", Modifier.size(28.dp))
+                }
+            }
             if (state.caps.highDetailPhoto && !state.facingFront && state.desiredSessionId == null) {
                 items += SheetItem("MAX DETAIL", state.useMaxPhotoDetail, actions.onToggleMaxDetail) { c ->
                     AspectGlyph(c, "HQ", Modifier.size(28.dp))

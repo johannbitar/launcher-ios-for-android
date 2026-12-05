@@ -41,7 +41,7 @@ internal class EightKRecorder(
     private val onReady: (Boolean) -> Unit,
     private val onStarted: () -> Unit,
     private val onFinished: (Uri?) -> Unit,
-    private val onUnavailable: () -> Unit
+    private val onUnavailable: (String) -> Unit
 ) {
     private val app = context.applicationContext
     private val resolver = app.contentResolver
@@ -249,9 +249,19 @@ internal class EightKRecorder(
             if (Build.VERSION.SDK_INT >= 31 && profile.maximumSensorResolution) {
                 builder.set(CaptureRequest.SENSOR_PIXEL_MODE, CaptureRequest.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
             }
-            device.createCaptureSession(
-                SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, { handler.post(it) }, callback)
-            )
+            val config = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, { handler.post(it) }, callback)
+            if (Build.VERSION.SDK_INT >= 35 &&
+                (chars.get(CameraCharacteristics.INFO_SESSION_CONFIGURATION_QUERY_VERSION) ?: 0) >= 35
+            ) {
+                config.sessionParameters = builder.build()
+                val supported = runCatching { device.isSessionConfigurationSupported(config) }.getOrNull()
+                if (supported == false) {
+                    val target = if (file == null) "preview" else "preview and 7680 × 4320 recorder"
+                    failConfiguration(IllegalStateException("Camera2 rejected the $target stream combination."))
+                    return
+                }
+            }
+            device.createCaptureSession(config)
         } catch (error: Exception) {
             failConfiguration(error)
         }
@@ -401,7 +411,8 @@ internal class EightKRecorder(
         if (closing || unavailableReported) return
         unavailableReported = true
         if (error != null) Log.w(TAG, "8K camera unavailable", error)
-        main.execute { onUnavailable() }
+        val message = error?.message ?: "Camera2 could not open or configure the native 8K session."
+        main.execute { onUnavailable(message) }
     }
 
     fun close(callback: () -> Unit = {}) {

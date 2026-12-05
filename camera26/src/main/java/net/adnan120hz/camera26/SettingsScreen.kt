@@ -77,7 +77,7 @@ fun CameraSettingsScreen(state: CameraState, onBack: () -> Unit) {
                         .padding(end = 14.dp)
                 )
                 Text(
-                    "Pengaturan & Info",
+                    "Camera Settings",
                     color = Color.White,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold
@@ -86,7 +86,7 @@ fun CameraSettingsScreen(state: CameraState, onBack: () -> Unit) {
             Spacer(Modifier.height(22.dp))
 
             // ------------------------------------------------ kamera
-            SettingsSectionTitle("KAMERA")
+            SettingsSectionTitle("CAPTURE")
             SettingsCardBox {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
@@ -95,7 +95,7 @@ fun CameraSettingsScreen(state: CameraState, onBack: () -> Unit) {
                     Column(Modifier.weight(1f)) {
                         Text("Grid", color = Color.White, fontSize = 15.sp)
                         Text(
-                            "Garis bantu komposisi 3×3 di viewfinder",
+                            "Show a 3×3 composition guide",
                             color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp
                         )
                     }
@@ -114,10 +114,18 @@ fun CameraSettingsScreen(state: CameraState, onBack: () -> Unit) {
                     )
                 }
             }
+            SettingsCardBox {
+                CameraSettingSwitch("Live glass", "Sample the viewfinder for the glass controls", state.liveGlass) {
+                    state.liveGlass = it
+                    state.persistAll()
+                }
+                CameraSettingSwitch(
+                    "Measure performance", "Include window frame timing in the copied camera report", state.measurePerformance
+                ) { state.measurePerformance = it }
+            }
             Text(
-                "Resolusi & frame rate video diatur dari pill format di mode Video; " +
-                    "mode dan kontrol yang tidak didukung perangkat tampil redup dan tidak dapat dipilih.",
-                color = Color.White.copy(alpha = 0.45f), fontSize = 11.sp,
+                "Open Video Formats to choose resolution and frame rate or copy a camera report.",
+                color = Color.White.copy(alpha = 0.60f), fontSize = 12.sp,
                 modifier = Modifier.padding(top = 8.dp)
             )
             Spacer(Modifier.height(24.dp))
@@ -267,5 +275,26 @@ private fun SettingsLinkRow(label: String, value: String, onClick: () -> Unit) {
         Text(label, color = Color.White, fontSize = 15.sp, modifier = Modifier.weight(1f))
         Text(value, color = Color.White.copy(alpha = 0.5f), fontSize = 13.sp)
         Text("  ›", color = Color.White.copy(alpha = 0.4f), fontSize = 16.sp)
+    }
+}
+
+
+@Composable
+private fun CameraSettingSwitch(label: String, description: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(label, color = Color.White, fontSize = 15.sp)
+            Text(description, color = Color.White.copy(alpha = 0.58f), fontSize = 11.sp)
+        }
+        Switch(
+            checked = checked, onCheckedChange = onChecked,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.Black, checkedTrackColor = Color(0xFFE6DFD3),
+                uncheckedTrackColor = Color(0xFF3A3A3A)
+            )
+        )
     }
 }

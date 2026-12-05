@@ -40,8 +40,8 @@ android {
         applicationId = "net.adnan120hz.camera26"
         minSdk = 29
         targetSdk = 35
-        versionCode = 9
-        versionName = "2.2.0"
+        versionCode = 10
+        versionName = "2.3.0"
     }
 
     buildTypes {
@@ -49,6 +49,7 @@ android {
             applicationIdSuffix = ".preview"
         }
         release {
+            applicationIdSuffix = ".preview"
             isMinifyEnabled = false
         }
     }

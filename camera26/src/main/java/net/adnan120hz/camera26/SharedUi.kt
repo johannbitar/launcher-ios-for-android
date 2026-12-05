@@ -1,6 +1,5 @@
 package net.adnan120hz.camera26
 
-import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
@@ -14,7 +13,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
@@ -51,7 +49,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
@@ -59,7 +56,6 @@ import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -82,6 +78,7 @@ class CameraActions(
     val onShutterTap: () -> Unit,
     val onShutterHoldStart: () -> Unit,
     val onShutterHoldEnd: () -> Unit,
+    val onShutterZoom: (Float) -> Unit = {},
     val onFlip: () -> Unit,
     val onZoomTo: (Float) -> Unit,
     /** Direct zoom changes while a finger is on the wheel. */
@@ -99,6 +96,8 @@ class CameraActions(
     val onToggleHdr: () -> Unit = {},
     val onToggleAutoEnhance: () -> Unit = {},
     val onToggleMaxDetail: () -> Unit = {},
+    val onToggleRaw: () -> Unit = {},
+    val onCopyCameraReport: () -> Unit = {},
     val onThumbnailTap: () -> Unit,
     /** Cancel an in-progress panorama sweep (guide ✕). Default: no-op. */
     val onPanoCancel: () -> Unit = {}
@@ -137,24 +136,57 @@ fun ShutterButton(
                     true
                 }
             }
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        awaitFirstDown(requireUnconsumed = false)
-                        scope.launch {
-                            pressScale.animateTo(0.94f, spring(dampingRatio = 0.88f))
+            .pointerInput(state) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    down.consume()
+                    val canHold = state.mode == CamMode.PHOTO && !state.isRecording && !state.videoPreparing
+                    val lockDistance = ((size.width * 0.9f).coerceAtLeast(56.dp.toPx()))
+                    val gesture = ShutterGesture(lockDistance, viewConfiguration.touchSlop)
+                    scope.launch { pressScale.animateTo(0.94f, spring(dampingRatio = 0.88f)) }
+
+                    suspend fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.track() {
+                        while (gesture.active) {
+                            val event = awaitPointerEvent()
+                            val touch = event.changes.firstOrNull { it.id == down.id } ?: break
+                            val displacement = touch.position - down.position
+                            val multiTouch = state.pinchActive || event.changes.count { it.pressed || it.previousPressed } > 1
+                            val result = gesture.move(
+                                displacement.x, displacement.y,
+                                touch.position.y - touch.previousPosition.y,
+                                multiTouch, touch.pressed,
+                                touch.isConsumed && !multiTouch
+                            )
+                            if (!multiTouch) touch.consume()
+                            state.quickTakeLockArmed = gesture.lockArmed
+                            when (result) {
+                                ShutterGesture.Action.TAP -> latestActions.onShutterTap()
+                                ShutterGesture.Action.ZOOM -> latestActions.onShutterZoom(
+                                    (touch.position.y - touch.previousPosition.y) / density
+                                )
+                                ShutterGesture.Action.LOCK -> state.quickTakeLocked = state.quickTake
+                                else -> Unit
+                            }
                         }
-                        val released = withTimeoutOrNull(380) { waitForUpOrCancellation() != null }
-                        if (released == null) {
-                            latestActions.onShutterHoldStart()
-                            waitForUpOrCancellation()
-                            latestActions.onShutterHoldEnd()
-                        } else if (released) {
-                            latestActions.onShutterTap()
+                    }
+
+                    try {
+                        if (canHold) {
+                            val released = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                track()
+                                true
+                            }
+                            if (released == null && gesture.beginHold()) {
+                                latestActions.onShutterHoldStart()
+                                track()
+                            }
+                        } else {
+                            track()
                         }
-                        scope.launch {
-                            pressScale.animateTo(1f, spring(dampingRatio = 0.88f))
-                        }
+                    } finally {
+                        if (gesture.started && !gesture.locked) latestActions.onShutterHoldEnd()
+                        state.quickTakeLockArmed = false
+                        scope.launch { pressScale.animateTo(1f, spring(dampingRatio = 0.88f)) }
                     }
                 }
             },
@@ -246,8 +278,7 @@ private fun QuickZoomButtons(state: CameraState, actions: CameraActions) {
     Row(
         Modifier
             .clip(CircleShape)
-            .background(GlassPillBrush)
-            .border(1.dp, GlassRim, CircleShape)
+            .previewGlass(50.dp)
             .padding(horizontal = 3.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -726,7 +757,6 @@ fun ResolutionCard(state: CameraState, actions: CameraActions, modifier: Modifie
     val timeLapse = state.mode == CamMode.TIME_LAPSE
     val formats = if (timeLapse) state.timeLapseFormats else state.videoResOptions
     val selected = if (timeLapse) state.timeLapseFormat else state.videoRes
-    val clipboard = LocalClipboardManager.current
     Column(
         modifier
             .clip(RoundedCornerShape(24.dp))
@@ -763,19 +793,7 @@ fun ResolutionCard(state: CameraState, actions: CameraActions, modifier: Modifie
             if (!state.facingFront && formats.none { it.qualityName == EIGHT_K_QUALITY }) {
                 Text(state.eightKStatus, color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
             }
-            OptionChip("Copy camera report", false) {
-                val report = buildString {
-                    appendLine("Camera26 video capabilities")
-                    appendLine("${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}")
-                    appendLine("${if (state.facingFront) "Front" else "Rear"} camera ${state.videoCameraId ?: "unknown"}")
-                    appendLine(state.eightKStatus)
-                    for (format in formats) {
-                        val rates = format.frameRates.joinToString { if (it == 0) "profile default" else "$it fps" }
-                        appendLine("${format.label} · $rates")
-                    }
-                }
-                clipboard.setText(AnnotatedString(report.trimEnd()))
-            }
+            OptionChip("Copy camera report", false, actions.onCopyCameraReport)
         }
     }
 }

@@ -26,25 +26,13 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.cos
 import kotlin.math.sin
 
-val CameraAccent = Color(0xFFFFCE91)
+val CameraAccent = Color(0xFFE6DFD3)
 
-val GlassPanelBrush = Brush.verticalGradient(
-    0f to Color(0xF0343439),
-    0.16f to Color(0xF026262B),
-    1f to Color(0xFA141417)
-)
-val GlassPillBrush = Brush.verticalGradient(
-    0f to Color(0xB44A4A50),
-    0.44f to Color(0xB0242428),
-    1f to Color(0xC019191C)
-)
-val ActiveGlassBrush = Brush.verticalGradient(
-    listOf(Color(0xDE4D4137), Color(0xE52B2420))
-)
-val ControlDeckBrush = Brush.verticalGradient(
-    listOf(Color(0xFF17171A), Color(0xFF0B0B0D))
-)
-val GlassRim = Color(0x38FFFFFF)
+val GlassPanelBrush = Brush.verticalGradient(listOf(Color(0xE6252525), Color(0xF0141414)))
+val GlassPillBrush = Brush.verticalGradient(listOf(Color(0x99373737), Color(0xB0161616)))
+val ActiveGlassBrush = Brush.verticalGradient(listOf(Color(0xB34D4D4D), Color(0xDE222222)))
+val ControlDeckBrush = Brush.verticalGradient(listOf(Color(0xFF111111), Color(0xFF090909)))
+val GlassRim = Color(0x24FFFFFF)
 val GlassSheen = Color(0x1CFFFFFF)
 val GlassButton = Color(0xE2323237)
 

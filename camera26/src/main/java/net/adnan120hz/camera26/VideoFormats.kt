@@ -13,11 +13,17 @@ import android.media.MediaRecorder
 import android.os.Build
 import android.util.Range
 import android.util.Size
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraInfo
+import androidx.camera.core.Preview
+import androidx.camera.core.SessionConfig
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.DynamicRange
 import androidx.camera.video.Quality
 import androidx.camera.video.QualitySelector
 import androidx.camera.video.Recorder
+import androidx.camera.video.VideoCapture
 import kotlin.math.abs
 
 internal const val EIGHT_K_QUALITY = "8KUHD"
@@ -57,6 +63,29 @@ internal fun readVideoFormats(
     val capabilities = Recorder.getVideoCapabilities(info)
     val qualities = capabilities.getSupportedQualities(DynamicRange.SDR)
 
+    fun ratesFor(quality: Quality, range: DynamicRange): List<Int> {
+        val size = QualitySelector.getResolution(info, quality)
+        val duration = size?.let {
+            runCatching { map?.getOutputMinFrameDuration(MediaRecorder::class.java, it) }.getOrNull()
+        } ?: 0L
+        val sessionRanges = if (Build.VERSION.SDK_INT >= 35 &&
+            (chars.get(CameraCharacteristics.INFO_SESSION_CONFIGURATION_QUERY_VERSION) ?: 0) >= 35
+        ) {
+            runCatching { sessionFrameRates(info, quality, range) }.getOrNull()
+        } else null
+        if (range != DynamicRange.SDR && sessionRanges.isNullOrEmpty()) return listOf(0)
+        val exposedRanges = sessionRanges?.takeUnless { it.isEmpty() } ?: aeRanges.toSet()
+        val candidates = (listOf(24, 25, 30) + exposedRanges.filter { it.lower == it.upper }.map { it.upper })
+            .distinct().sorted().filter { it in 24..240 }
+        val supported = candidates.filter { fps ->
+            val exactRange = exposedRanges.any { it.upper == fps && (fps <= 30 || it.lower == fps) }
+            val withinStreamLimit = duration == 0L || 1_000_000_000.0 / duration >= fps - 0.5
+            exactRange && withinStreamLimit &&
+                (fps <= 30 || size != null && duration > 0L && findVideoEncoder(size, fps) != null)
+        }
+        return supported.ifEmpty { listOf(0) }
+    }
+
     val options = listOf(
         Triple("4K", "UHD", Quality.UHD),
         Triple("1080p", "FHD", Quality.FHD),
@@ -64,19 +93,7 @@ internal fun readVideoFormats(
         Triple("SD", "SD", Quality.SD)
     ).mapNotNull { (label, name, quality) ->
         if (quality !in qualities) return@mapNotNull null
-        val size = QualitySelector.getResolution(info, quality)
-        val minDuration = size?.let {
-            runCatching { map?.getOutputMinFrameDuration(MediaRecorder::class.java, it) }
-                .getOrNull()
-        } ?: 0L
-        val rates = listOf(24, 30, 60).filter { fps ->
-            val exactRange = aeRanges.any { it.upper == fps } &&
-                (fps <= 30 || aeRanges.any { it.lower == fps && it.upper == fps })
-            val withinStreamLimit = minDuration == 0L || 1_000_000_000.0 / minDuration >= fps - 0.5
-            exactRange && withinStreamLimit &&
-                (fps < 60 || size != null && minDuration > 0L && findVideoEncoder(size, fps) != null)
-        }
-        VideoResOption(label, name, rates.ifEmpty { listOf(0) })
+        VideoResOption(label, name, ratesFor(quality, DynamicRange.SDR))
     }
 
     val eightK = findEightKProfile(manager, cameraId, chars, includeAlternateMain, rejectedCameraIds)
@@ -88,9 +105,8 @@ internal fun readVideoFormats(
         val supported = runCatching { capabilities.getSupportedQualities(range) }.getOrDefault(emptyList())
         listOf("UHD" to Quality.UHD, "FHD" to Quality.FHD).mapNotNull { (qualityName, quality) ->
             val standard = options.firstOrNull { it.qualityName == qualityName }
-            // Let the advertised HDR encoder profile choose the frame rate.
             if (quality !in supported || standard == null) null
-            else VideoResOption("${standard.label} $label", "${qualityName}_$name", listOf(0), range)
+            else VideoResOption("${standard.label} $label", "${qualityName}_$name", ratesFor(quality, range), range)
         }
     }
     return CameraVideoFormats(
@@ -98,6 +114,17 @@ internal fun readVideoFormats(
         eightK.profile,
         eightK.detail
     )
+}
+
+private fun sessionFrameRates(info: CameraInfo, quality: Quality, range: DynamicRange): Set<Range<Int>> {
+    val preview = Preview.Builder().setResolutionSelector(
+        ResolutionSelector.Builder().setAspectRatioStrategy(
+            AspectRatioStrategy(AspectRatio.RATIO_16_9, AspectRatioStrategy.FALLBACK_RULE_AUTO)
+        ).build()
+    ).build()
+    val recorder = Recorder.Builder().setQualitySelector(QualitySelector.from(quality)).build()
+    val video = VideoCapture.Builder(recorder).setDynamicRange(range).build()
+    return info.getSupportedFrameRateRanges(SessionConfig(preview, video))
 }
 
 private enum class EightKStage { STREAM, PREVIEW, RATE, ENCODER, SESSION, AVAILABLE }

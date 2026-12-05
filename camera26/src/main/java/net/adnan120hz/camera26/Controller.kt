@@ -30,6 +30,7 @@ import androidx.camera.core.UseCase
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.extensions.ExtensionSessionConfig
 import androidx.camera.extensions.ExtensionMode
 import androidx.camera.extensions.ExtensionsManager
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -170,6 +171,10 @@ class CameraController(private val context: Context) {
             extensionsManager?.isExtensionAvailable(baseSelector(front, sessionCameraId), extension) == true
         }.getOrDefault(false)
 
+    fun supportsRaw(info: androidx.camera.core.CameraInfo?): Boolean = info != null && runCatching {
+        ImageCapture.OUTPUT_FORMAT_RAW in ImageCapture.getImageCaptureCapabilities(info).supportedOutputFormats
+    }.getOrDefault(false)
+
     fun bind(
         owner: LifecycleOwner,
         surfaceProvider: Preview.SurfaceProvider,
@@ -182,7 +187,8 @@ class CameraController(private val context: Context) {
         preferUltraHdr: Boolean,
         videoQuality: Quality,
         videoRange: DynamicRange,
-        fps: Int
+        fps: Int,
+        raw: Boolean = false
     ): Boolean {
         val provider = provider ?: return false
         unbindAll()
@@ -202,12 +208,24 @@ class CameraController(private val context: Context) {
             provider, owner, surfaceProvider, selector, extension,
             aspect, maxPhotoDetail, if (mode == CamMode.VIDEO) videoQuality else Quality.FHD,
             if (mode == CamMode.VIDEO) videoRange else DynamicRange.SDR,
-            if (mode == CamMode.VIDEO) fps else 0, photo, video, stabilize, ultraHdr
+            if (mode == CamMode.VIDEO) fps else 0, photo, video, stabilize, ultraHdr, raw
         )
 
+        if (raw) return attempt(base, photo = true, video = false)
         if (extensionMode != ExtensionMode.NONE) {
+            val manager = extensionsManager
+            if (preferUltraHdr && Build.VERSION.SDK_INT >= 34 && manager != null) {
+                val hdrInExtension = runCatching {
+                    val info = provider.getCameraInfo(base, ExtensionSessionConfig(extensionMode, manager))
+                    ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR in
+                        ImageCapture.getImageCaptureCapabilities(info).supportedOutputFormats
+                }.getOrDefault(false)
+                if (hdrInExtension && attempt(base, extensionMode, photo = true, video = false, ultraHdr = true)) {
+                    return true
+                }
+            }
             val selector = runCatching {
-                extensionsManager?.getExtensionEnabledCameraSelector(base, extensionMode)
+                manager?.getExtensionEnabledCameraSelector(base, extensionMode)
             }.getOrNull()
             if (selector != null && attempt(selector, extensionMode, photo = true, video = false)) {
                 return true
@@ -241,7 +259,8 @@ class CameraController(private val context: Context) {
         withPhoto: Boolean,
         withVideo: Boolean,
         stabilize: Boolean,
-        ultraHdr: Boolean
+        ultraHdr: Boolean,
+        raw: Boolean
     ): Boolean {
         return try {
             val ratio = if (aspect == PhotoAspect.RATIO_16_9 || !withPhoto) {
@@ -261,14 +280,15 @@ class CameraController(private val context: Context) {
 
             val photo = if (withPhoto) {
                 val resolutions = ResolutionSelector.Builder().setAspectRatioStrategy(aspectStrategy)
-                if (maxPhotoDetail && extension == ExtensionMode.NONE) {
+                if ((maxPhotoDetail || raw) && extension == ExtensionMode.NONE) {
                     resolutions.setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
                 }
                 ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                     .setJpegQuality(100)
                     .apply {
-                        if (ultraHdr) setOutputFormat(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR)
+                        if (raw) setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW)
+                        else if (ultraHdr) setOutputFormat(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR)
                     }
                     .setIoExecutor(processingExecutor)
                     .setResolutionSelector(resolutions.build())
@@ -294,7 +314,12 @@ class CameraController(private val context: Context) {
                     .setTargetRotation(targetRotation)
                     .build().also(useCases::add)
             } else null
-            camera = provider.bindToLifecycle(owner, selector, *useCases.toTypedArray())
+            camera = if (extension != ExtensionMode.NONE && ultraHdr) {
+                val manager = checkNotNull(extensionsManager)
+                provider.bindToLifecycle(owner, selector, ExtensionSessionConfig(extension, manager, useCases))
+            } else {
+                provider.bindToLifecycle(owner, selector, *useCases.toTypedArray())
+            }
             imageCapture = photo
             videoCapture = video
             activeExtensionMode = extension
@@ -401,7 +426,7 @@ class CameraController(private val context: Context) {
             val output = ImageCapture.OutputFileOptions.Builder(
                 context.contentResolver,
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                imageValues()
+                imageValues(capture.outputFormat == ImageCapture.OUTPUT_FORMAT_RAW)
             ).build()
             capture.takePicture(output, mainExecutor, object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(result: ImageCapture.OutputFileResults) {
@@ -505,10 +530,10 @@ class CameraController(private val context: Context) {
         )
     }
 
-    private fun imageValues() = ContentValues().apply {
+    private fun imageValues(raw: Boolean = false) = ContentValues().apply {
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
-        put(MediaStore.Images.Media.DISPLAY_NAME, "IMG_$timestamp.jpg")
-        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+        put(MediaStore.Images.Media.DISPLAY_NAME, "IMG_$timestamp." + if (raw) "dng" else "jpg")
+        put(MediaStore.Images.Media.MIME_TYPE, if (raw) "image/x-adobe-dng" else "image/jpeg")
         put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Camera26")
     }
 
@@ -536,7 +561,7 @@ class CameraController(private val context: Context) {
 
     // ------------------------------------------------------------- video
 
-    fun startRecording(withAudio: Boolean, onFinalize: (Uri?, Boolean) -> Unit) {
+    fun startRecording(withAudio: Boolean, onStart: () -> Unit = {}, onFinalize: (Uri?, Boolean) -> Unit) {
         if (recording != null) return
         val vc = videoCapture ?: run { onFinalize(null, false); return }
         val name = "VID_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date()) + ".mp4"
@@ -557,6 +582,7 @@ class CameraController(private val context: Context) {
             pending = pending.withAudioEnabled()
         }
         recording = pending.start(mainExecutor) { event ->
+            if (event is VideoRecordEvent.Start) onStart()
             if (event is VideoRecordEvent.Finalize) {
                 val ok = !event.hasError()
                 recording = null

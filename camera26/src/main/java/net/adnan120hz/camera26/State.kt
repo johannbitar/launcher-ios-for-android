@@ -63,6 +63,8 @@ class CameraState(context: Context) {
             else -> PhotoAspect.RATIO_4_3
         }
     )
+    var liveGlass by mutableStateOf(prefs?.getBoolean("live_glass", true) ?: true)
+    var measurePerformance by mutableStateOf(false)
     var gridOn by mutableStateOf(prefs?.getBoolean("grid", false) ?: false)
 
     // Exposure compensation (index into the device range).
@@ -145,7 +147,12 @@ class CameraState(context: Context) {
     var countdown by mutableStateOf<Int?>(null)
     var isRecording by mutableStateOf(false)
     var recordSeconds by mutableStateOf(0)
+    var rawAvailable by mutableStateOf(false)
+    var rawRequested by mutableStateOf(false)
+    var pinchActive = false
     var quickTake by mutableStateOf(false)
+    var quickTakeLockArmed by mutableStateOf(false)
+    var quickTakeLocked by mutableStateOf(false)
 
     var thumbBitmap by mutableStateOf<Bitmap?>(null)
     var thumbUri by mutableStateOf<Uri?>(null)
@@ -345,6 +352,7 @@ class CameraState(context: Context) {
                 }
             )
             .putBoolean("grid", gridOn)
+            .putBoolean("live_glass", liveGlass)
             .putInt("fps", fps)
             .putString("video_quality", savedQualityName)
             .putString("timelapse_quality", timeLapseQuality)

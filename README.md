@@ -12,6 +12,15 @@ Two apps live in this repo:
 
 ## Changelog
 
+### Camera26 2.3.0
+
+- QuickTake supports shutter-hold zoom, slide-to-lock, and pinch with a second finger.
+- Live glass uses a downsampled hardware viewfinder sample for refraction, blur and adaptive shading. Settings include a reduced-effects option and opt-in window frame timing.
+- Compatible lenses can capture DNG and use Ultra HDR with supported OEM extensions. Video Formats can copy the public camera and encoder inventory and inspect the last saved clip.
+- The signed release targets the existing Camera26 preview package for an in-place upgrade with the matching certificate.
+
+[Rebuild research, audit and S24 FE qualification protocol](docs/camera26-rebuild.md)
+
 ### Camera26 2.2.0 preview
 
 - The viewfinder opens directly with compact graphite controls and a swipeable mode rail. Hold a zoom stop and drag in one gesture. The camera receives the latest zoom request as soon as it can apply it.
