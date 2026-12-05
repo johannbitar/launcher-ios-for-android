@@ -12,6 +12,17 @@ Two apps live in this repo:
 
 ## Changelog
 
+### Camera26 — next preview (unverified on hardware)
+
+- Neutral black, white and yellow camera controls; gallery and camera flip flank a centered, swipeable mode carousel. The original blue-green treatment has been removed.
+- Touch and hold any zoom preset, then drag without releasing. Zoom remains logarithmic and constrained to the active camera's real range; display updates follow the finger and camera commands are frame-coalesced.
+- Auto Enhance is an optional manufacturer AUTO extension, shown only when reported by CameraX. It is mutually exclusive with manual HDR, Night, and Max Detail. Standard capture remains the unmodified direct-JPEG path.
+- Native 8K probing now reports why a stream is unavailable instead of inventing a resolution option. A rejected session remains unavailable until the app is restarted.
+- The preview build workflow compiles the APK, runs targeted unit tests and generates new UI screenshots for review. Existing Paparazzi goldens reflect the previous appearance and need review before replacement.
+
+**Device acceptance (Galaxy S24 FE):** compare unchanged standard JPEG, Auto Enhance (if shown), HDR and Night against Samsung Camera in matching light and framing. Record a 4K clip, and an 8K clip if the format is exposed; verify actual file dimensions, frame rate, orientation and audio. Hold and drag zoom from a preset, reverse at both bounds, pinch, switch lenses, and swipe modes. Check preview frame pacing and shutter latency on the actual phone. Manufacturer-private camera pipelines cannot be guaranteed through Android's public APIs.
+
+
 ### Camera26 2.1.0
 
 - Standard photos use CameraX's quality capture mode and save the JPEG directly. HDR, Night, and Max Detail appear when the selected camera exposes those capabilities.
