@@ -1,114 +1,126 @@
 package net.adnan120hz.camera26
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.ln
-import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private fun tOf(ratio: Float, min: Float, max: Float): Float =
-    (ln(ratio) - ln(min)) / (ln(max) - ln(min))
+internal fun zoomFraction(ratio: Float, min: Float, max: Float): Float =
+    if (min > 0f && max > min) (ln(ratio.coerceIn(min, max) / min) / ln(max / min)).coerceIn(0f, 1f)
+    else 0f
 
-/** iOS 26 curved zoom arc: ticks scroll under a fixed yellow needle. */
+/** Apply pointer movement in logarithmic zoom space without accumulating movement at the limits. */
+internal fun zoomAfterDrag(ratio: Float, dx: Float, sensitivity: Float, min: Float, max: Float): Float {
+    if (!min.isFinite() || !max.isFinite() || min <= 0f || max < min) return ratio
+    val start = if (ratio.isFinite()) ratio.coerceIn(min, max) else min
+    if (!dx.isFinite() || !sensitivity.isFinite() || sensitivity <= 0f) return start
+    return (start * exp(-dx / sensitivity)).coerceIn(min, max)
+}
+
 @Composable
 fun ArcDial(state: CameraState, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(22.dp)
+    val label by remember(state) { derivedStateOf { formatZoomValue(state.zoomRatio) } }
+    val textMeasurer = rememberTextMeasurer()
     val min = state.dialMin
     val max = state.dialMax
-    val tNow = tOf(state.zoomRatio, min, max)
-    val sweep = 112f
-    BoxWithConstraints(modifier.fillMaxWidth().height(118.dp)) {
-        val w = maxWidth
-        val h = maxHeight
-        Canvas(Modifier.fillMaxSize()) {
-            val cx = size.width / 2f
-            val cy = size.height * 1.98f
-            val r = size.height * 1.62f
-            for (i in 0..72) {
-                val tt = i / 72f
-                // Direction (restored baseline, user verdict on 2.0.0):
-                // stop values ASCEND toward the right of the needle —
-                // 0.5 · 1x · 2x · 8x read left-to-right like iOS. The
-                // 2.0.0 sign flip put 8x on the wrong side ("angka 8 di
-                // depan, kebalik") and is reverted here.
-                val angDeg = -90f + (tt - tNow) * sweep
-                if (angDeg < -170f || angDeg > -10f) continue
-                val rad = Math.toRadians(angDeg.toDouble())
-                val major = i % 6 == 0
-                val len = if (major) size.height * 0.17f else size.height * 0.09f
-                drawLine(
-                    Color.White.copy(alpha = if (major) 0.9f else 0.45f),
-                    Offset(cx + r * cos(rad).toFloat(), cy + r * sin(rad).toFloat()),
-                    Offset(cx + (r - len) * cos(rad).toFloat(), cy + (r - len) * sin(rad).toFloat()),
-                    strokeWidth = if (major) 2.4f else 1.3f
+    val stops = state.quickStops().filter { it in min..max }
+    Box(
+        modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .height(96.dp)
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    0f to Color(0x78202023),
+                    0.58f to Color(0xCB141416),
+                    1f to Color(0xEF111113)
                 )
-            }
-            // fixed yellow needle at top center
-            val nx = cx
-            val ny = cy - r
-            val tri = Path().apply {
-                moveTo(nx, ny + 9f)
-                lineTo(nx - 7f, ny - 7f)
-                lineTo(nx + 7f, ny - 7f)
-                close()
-            }
-            drawPath(tri, IosYellow)
-        }
-        // stop labels (ratio + equivalent MM) riding the arc
-        state.quickStops().forEach { stop ->
-            val tt = tOf(stop, min, max)
-            val angDeg = -90f + (tt - tNow) * sweep
-            if (angDeg in -158f..-22f) {
-                val rad = Math.toRadians(angDeg.toDouble())
-                val rDp = h * 1.62f - 42.dp
-                val x = w / 2 + rDp * cos(rad).toFloat()
-                val y = h * 1.98f + rDp * sin(rad).toFloat()
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .offset(x - 16.dp, y - 8.dp)
-                        .graphicsLayer { rotationZ = angDeg + 90f }
-                ) {
-                    Text(
-                        formatRatioLabel(stop),
-                        color = Color.White.copy(alpha = 0.85f),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    if (state.caps.baseEqMm > 0f) {
-                        Text(
-                            "${(stop * state.caps.baseEqMm).roundToInt()}MM",
-                            color = Color.White.copy(alpha = 0.45f),
-                            fontSize = 7.sp
-                        )
-                    }
+            )
+            .drawWithCache {
+                val center = Offset(size.width / 2f, size.height * 2.05f)
+                val radius = size.height * 1.64f
+                val sweep = 102f
+                fun at(angle: Float, distance: Float): Offset {
+                    val radians = Math.toRadians(angle.toDouble())
+                    return center + Offset(cos(radians).toFloat(), sin(radians).toFloat()) * distance
                 }
-            }
-        }
+
+                val ticks = (0..60).map { i ->
+                    val angle = -90f + i / 60f * sweep
+                    val major = i % 5 == 0
+                    val length = if (major) 12.dp.toPx() else 6.dp.toPx()
+                    Triple(at(angle, radius), at(angle, radius - length), major)
+                }
+                val markers = stops.map { ratio ->
+                    val angle = -90f + zoomFraction(ratio, min, max) * sweep
+                    val layout = textMeasurer.measure(
+                        formatRatioLabel(ratio),
+                        TextStyle(color = Color.White.copy(alpha = 0.78f), fontSize = 10.sp)
+                    )
+                    angle to layout
+                }
+                val needleTop = center.y - radius - 4.dp.toPx()
+                onDrawBehind {
+                    // A draw-phase state read moves the marks without rebuilding
+                    // the camera screen or running a spring for each pointer event.
+                    val shift = zoomFraction(state.zoomRatio, min, max) * sweep
+                    rotate(-shift, center) {
+                        for ((start, end, major) in ticks) {
+                            drawLine(
+                                Color.White.copy(alpha = if (major) 0.85f else 0.34f),
+                                start, end, if (major) 1.6.dp.toPx() else 1.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                        }
+                    }
+                    for ((angle, layout) in markers) {
+                        val position = at(angle - shift, radius - 26.dp.toPx())
+                        if (position.x > 15.dp.toPx() && position.x < size.width - 15.dp.toPx()) {
+                            drawText(layout, topLeft = position - Offset(layout.size.width / 2f, layout.size.height / 2f))
+                        }
+                    }
+                    drawLine(
+                        CameraAccent, Offset(center.x, needleTop),
+                        Offset(center.x, needleTop + 15.dp.toPx()), 2.dp.toPx(), cap = StrokeCap.Round
+                    )
+                }
+            },
+        contentAlignment = Alignment.TopCenter
+    ) {
         Text(
-            formatZoomValue(state.zoomRatio),
-            color = IosYellow,
+            label,
+            modifier = Modifier.padding(top = 8.dp),
+            color = CameraAccent,
             fontSize = 17.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = 30.dp)
+            fontWeight = FontWeight.Bold
         )
     }
 }

@@ -11,8 +11,10 @@
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
-        android:label="Camera"
+        android:label="Camera26"
         android:theme="@android:style/Theme.Material.NoActionBar">
+
+        <activity android:name=".CaptureReviewActivity" android:exported="false" />
 
         <activity
             android:name=".MainActivity"

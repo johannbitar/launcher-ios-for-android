@@ -15,7 +15,7 @@ import org.json.JSONArray
 object UpdateChecker {
 
     private const val RELEASES_URL =
-        "https://api.github.com/repos/adnan120hz/launcher-ios-for-android/releases?per_page=20"
+        "https://api.github.com/repos/johannbitar/launcher-ios-for-android/releases?per_page=20"
     private const val CACHE_MS = 24L * 60L * 60L * 1000L
 
     data class Result(val tag: String, val version: String, val url: String)
@@ -28,7 +28,7 @@ object UpdateChecker {
         return try {
             val prefs = context.getSharedPreferences("camera26_prefs", Context.MODE_PRIVATE)
             val now = System.currentTimeMillis()
-            val last = prefs.getLong("update_last_check", 0L)
+            val last = prefs.getLong("fork_update_last_check", 0L)
             if (now - last < CACHE_MS) {
                 val tag = prefs.getString("update_latest_tag", null)
                 val url = prefs.getString("update_latest_url", null)
@@ -40,7 +40,7 @@ object UpdateChecker {
             }
             val result = fetchLatest()
             prefs.edit()
-                .putLong("update_last_check", now)
+                .putLong("fork_update_last_check", now)
                 .putString("update_latest_tag", result?.tag)
                 .putString("update_latest_url", result?.url)
                 .apply()

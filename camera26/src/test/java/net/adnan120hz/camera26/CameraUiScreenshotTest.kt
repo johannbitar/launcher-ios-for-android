@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import app.cash.paparazzi.DeviceConfig
 import app.cash.paparazzi.Paparazzi
+import app.cash.paparazzi.detectEnvironment
 import kotlinx.coroutines.delay
 import org.junit.Rule
 import org.junit.Test
@@ -52,13 +53,15 @@ import org.junit.Test
 class CameraUiScreenshotTest {
 
     @get:Rule
-    val paparazzi = Paparazzi(deviceConfig = DeviceConfig.PIXEL_5)
+    val paparazzi = Paparazzi(
+        // Paparazzi 1.3 uses the Android 15 renderer for these baselines.
+        environment = detectEnvironment().copy(compileSdkVersion = 35),
+        deviceConfig = DeviceConfig.PIXEL_5
+    )
 
     private fun baseState(ctx: Context): CameraState = CameraState(ctx).apply {
         caps = DeviceCaps(
-            // iPhone 17 Pro-style lens set: ultra-wide + main + 4x telephoto.
-            // Quick stops must read EXACTLY 0.5 / 1x / 2x / 8x — the 4x
-            // telephoto lens adds no button of its own (user rule).
+            // A logical rear camera with wide and telephoto stops.
             backSessions = listOf(
                 LensSession("uw", 0.5f, 13f, "0.5"),
                 LensSession(null, 1f, 24f, "1x"),
@@ -66,6 +69,9 @@ class CameraUiScreenshotTest {
             ),
             baseEqMm = 24f,
             logicalMinZoomRatio = 0.5f,
+            logicalMaxZoomRatio = 30f,
+            physicalLensRatios = listOf(0.5f, 4f),
+            highDetailPhoto = true,
             fpsOptions = listOf(24, 30, 60),
             maxFps = 60,
             hasFlashUnit = true,
@@ -77,12 +83,14 @@ class CameraUiScreenshotTest {
         capsReady = true
         bokehExtAvailable = true
         nightExtAvailable = true
+        hdrExtAvailable = true
         exposureMin = -6
         exposureMax = 6
         exposureStep = 0.5f
         videoResOptions = listOf(
-            VideoResOption("4K", "UHD"),
-            VideoResOption("HD", "FHD"),
+            VideoResOption("4K", "UHD", listOf(30, 60)),
+            VideoResOption("1080p", "FHD", listOf(24, 30, 60)),
+            VideoResOption("8K", EIGHT_K_QUALITY),
             VideoResOption("720p", "HD")
         )
         videoRes = videoResOptions[1]
@@ -119,7 +127,7 @@ class CameraUiScreenshotTest {
         onShutterHoldStart = {},
         onShutterHoldEnd = {},
         onFlip = { state.facingFront = !state.facingFront },
-        onZoomTo = { state.zoomTarget = it; state.zoomRatio = it },
+        onZoomTo = { state.zoomRatio = it },
         onDialShow = { state.dialVisible = true },
         onFlash = { state.flash = it },
         onToggleTorch = { state.videoTorch = !state.videoTorch },
@@ -257,13 +265,11 @@ class CameraUiScreenshotTest {
     }
 
     @Test
-    fun zoomDial40x() {
-        // fix11 item 2 render proof: the dial at its 40x ceiling (the
-        // crop-region path) — labels still ascend, 40x under the needle.
+    fun zoomDial30x() {
+        // The dial stops at the camera's reported max zoom.
         val state = baseState(paparazzi.context).apply {
             dialVisible = true
-            zoomRatio = 40f
-            zoomTarget = 40f
+            zoomRatio = 30f
         }
         paparazzi.snapshot { Harness(state) }
     }
@@ -290,19 +296,32 @@ class CameraUiScreenshotTest {
         val state = baseState(paparazzi.context).apply {
             mode = CamMode.VIDEO
             aspect = PhotoAspect.RATIO_16_9
+            selectVideoFormat(videoResOptions.first { it.qualityName == EIGHT_K_QUALITY })
+            sheet = SheetKind.RESOLUTION
+        }
+        paparazzi.snapshot { Harness(state) }
+    }
+
+    @Test
+    fun videoFormatsWithout8k() {
+        val state = baseState(paparazzi.context).apply {
+            mode = CamMode.VIDEO
+            aspect = PhotoAspect.RATIO_16_9
+            videoResOptions = videoResOptions.filter { it.qualityName != EIGHT_K_QUALITY }
+            videoCameraId = "0"
+            eightKStatus = "Android exposes no 7680 × 4320 recording stream for this lens."
+            selectVideoFormat(videoResOptions.first())
+            sheet = SheetKind.RESOLUTION
         }
         paparazzi.snapshot { Harness(state) }
     }
 
     @Test
     fun zoomDialRest() {
-        // Zoom arc dial at 1x (ROMBAK bukti arah): stop labels must read
-        // ascending left-to-right — 0.5 · 1x (jarum) · 2x · 8x. The 2.0.0
-        // sign flip put 8x on the wrong side ("angka 8 di depan").
+        // Lens stops are ordered from the widest angle to the longest.
         val state = baseState(paparazzi.context).apply {
             dialVisible = true
             zoomRatio = 1f
-            zoomTarget = 1f
         }
         paparazzi.snapshot { Harness(state) }
     }
@@ -314,7 +333,6 @@ class CameraUiScreenshotTest {
         val state = baseState(paparazzi.context).apply {
             dialVisible = true
             zoomRatio = 4f
-            zoomTarget = 4f
         }
         paparazzi.snapshot { Harness(state) }
     }
@@ -338,8 +356,7 @@ class CameraUiScreenshotTest {
             aspect = PhotoAspect.RATIO_16_9
             actionOn = true
             eisEnabled = true
-            // 4K selected while EIS is live -> the 1080p cap flag must show.
-            videoRes = videoResOptions[0]
+            selectVideoFormat(videoResOptions.first { it.qualityName == "FHD" })
             eisActive = true
         }
         paparazzi.snapshot { Harness(state) }

@@ -26,30 +26,15 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.cos
 import kotlin.math.sin
 
-val IosYellow = Color(0xFFFFD60A)
+val CameraAccent = Color(0xFFE6DFD3)
 
-// ---------------------------------------------------------------------------
-// Liquid Glass material (iOS 26), calmed down (user: reflections were
-// excessive and entry GPUs lagged): darker, flatter translucent gray with
-// a faint sheen and a soft rim — closer to Apple's real glass, and every
-// surface is a STATIC gradient fill (there is no live blur anywhere in
-// this UI; the expensive per-frame layers live only in the carousel
-// bubble and are tiered by PerfTier there).
-// ---------------------------------------------------------------------------
-val GlassPanelBrush = Brush.verticalGradient(
-    listOf(Color(0xCC333336), Color(0xBF26262A))
-)
-// fix11: the top/format pills used a markedly thinner wash (72%/65%
-// alpha) than every other glass surface, so over a bright preview they
-// read as "no background" while the bottom strip looked solid. The pill
-// brush now carries the same discipline as the panel/button surfaces
-// (~88%/~84%) — still glass, never see-through, in every mode.
-val GlassPillBrush = Brush.verticalGradient(
-    listOf(Color(0xE038383D), Color(0xD62B2B30))
-)
-val GlassRim = Color.White.copy(alpha = 0.20f)
-val GlassSheen = Color.White.copy(alpha = 0.10f)
-val GlassButton = Color(0xF238383B)
+val GlassPanelBrush = Brush.verticalGradient(listOf(Color(0xE6252525), Color(0xF0141414)))
+val GlassPillBrush = Brush.verticalGradient(listOf(Color(0x99373737), Color(0xB0161616)))
+val ActiveGlassBrush = Brush.verticalGradient(listOf(Color(0xB34D4D4D), Color(0xDE222222)))
+val ControlDeckBrush = Brush.verticalGradient(listOf(Color(0xFF111111), Color(0xFF090909)))
+val GlassRim = Color(0x24FFFFFF)
+val GlassSheen = Color(0x1CFFFFFF)
+val GlassButton = Color(0xE2323237)
 
 @Composable
 fun FlashGlyph(

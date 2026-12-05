@@ -1,0 +1,44 @@
+name: Camera26 preview validation
+on:
+  push:
+    branches: [camera-quality-and-controls]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: camera26-preview-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - name: Install Android SDK platforms
+        run: sdkmanager "platforms;android-35" "platforms;android-36" "build-tools;36.0.0"
+      - name: Compile camera APK
+        run: bash gradlew --no-daemon :camera26:assembleDebug
+      - name: Publish preview APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Camera26-preview
+          path: camera26/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+      - name: Run camera regression tests
+        run: bash gradlew --no-daemon :camera26:testDebugUnitTest --tests '*CameraZoomTest' --tests '*PhotoConfigProcessorTest'
+      - name: Render updated UI snapshots for review
+        run: bash gradlew --no-daemon :camera26:recordPaparazziDebug
+      - name: Publish rendered camera screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: Camera26-UI-snapshots
+          path: camera26/src/test/snapshots/
+          if-no-files-found: error

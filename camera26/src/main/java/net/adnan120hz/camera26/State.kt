@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.camera.core.DynamicRange
 import androidx.camera.extensions.ExtensionMode
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -26,7 +27,12 @@ enum class PhotoAspect { RATIO_4_3, RATIO_16_9, SQUARE }
 
 enum class SheetKind { NONE, GRID, FLASH, EXPOSURE, TIMER, ASPECT, RESOLUTION, FILTER, STYLES, APERTURE, ACTION, CONFIG }
 
-data class VideoResOption(val label: String, val qualityName: String)
+data class VideoResOption(
+    val label: String,
+    val qualityName: String,
+    val frameRates: List<Int> = listOf(30),
+    val dynamicRange: DynamicRange = DynamicRange.SDR
+)
 
 class CameraState(context: Context) {
     // Nullable so screenshot tests (layoutlib contexts) can construct the
@@ -57,6 +63,8 @@ class CameraState(context: Context) {
             else -> PhotoAspect.RATIO_4_3
         }
     )
+    var liveGlass by mutableStateOf(prefs?.getBoolean("live_glass", true) ?: true)
+    var measurePerformance by mutableStateOf(false)
     var gridOn by mutableStateOf(prefs?.getBoolean("grid", false) ?: false)
 
     // Exposure compensation (index into the device range).
@@ -66,31 +74,19 @@ class CameraState(context: Context) {
     var exposureStep by mutableStateOf(0f)
     val exposureSupported: Boolean get() = exposureMax > exposureMin
 
-    // Zoom. zoomRatio is the *applied/displayed* ratio, driven frame-by-frame
-    // by the zoom animator; gestures only move zoomTarget and the animator
-    // chases it with a spring (smooth zoom, never jumps).
-    var zoomRatio by mutableStateOf(1f)          // displayed absolute ratio (applied)
-    var zoomTarget by mutableFloatStateOf(1f)   // where the user asked to go
+    var zoomRatio by mutableFloatStateOf(1f)
     var desiredSessionId by mutableStateOf<String?>(null) // null = logical camera
     var sessionBound by mutableStateOf(false)   // controller bound to desired session
     var currentSessionRatio by mutableStateOf(1f)
     var sessionMinZoom by mutableStateOf(1f)
-    var sessionMaxZoom by mutableStateOf(10f)
+    var sessionMaxZoom by mutableStateOf(1f)
 
     var sheet by mutableStateOf(SheetKind.NONE)
     var dialVisible by mutableStateOf(false)
 
-    /**
-     * True while the zoom ARC DIAL (not buttons/pinch) is the input that
-     * last moved the zoom target — selects the dial's own, tighter zoom
-     * smoothing in the animator. Runtime only.
-     */
-    var zoomDialDriven by mutableStateOf(false)
+    var zoomDialDragging by mutableStateOf(false)
 
-    // First-run onboarding ("Developer Adnan.120hz" intro): shown once,
-    // persisted, re-openable from Settings. Runtime visibility is kept
-    // separate so re-opening does not reset the "seen" flag.
-    var onboardingDone by mutableStateOf(prefs?.getBoolean("onboarded", false) ?: false)
+    // Developer and project information, available from Settings.
     var onboardingVisible by mutableStateOf(false)
 
     /** Latest GitHub camera release found by the update checker (runtime). */
@@ -151,21 +147,57 @@ class CameraState(context: Context) {
     var countdown by mutableStateOf<Int?>(null)
     var isRecording by mutableStateOf(false)
     var recordSeconds by mutableStateOf(0)
+    var rawAvailable by mutableStateOf(false)
+    var rawRequested by mutableStateOf(false)
+    var pinchActive = false
     var quickTake by mutableStateOf(false)
+    var quickTakeLockArmed by mutableStateOf(false)
+    var quickTakeLocked by mutableStateOf(false)
 
     var thumbBitmap by mutableStateOf<Bitmap?>(null)
     var thumbUri by mutableStateOf<Uri?>(null)
 
     var videoResOptions by mutableStateOf<List<VideoResOption>>(emptyList())
+    var videoCameraId by mutableStateOf<String?>(null)
+    var eightKStatus by mutableStateOf("Checking 8K support…")
     var videoRes by mutableStateOf<VideoResOption?>(null)
     var fps by mutableStateOf(prefs?.getInt("fps", 30) ?: 30)
     var savedQualityName: String? = prefs?.getString("video_quality", null)
+    var nativeVideoReady by mutableStateOf(false)
+    var videoPreparing by mutableStateOf(false)
+    var hardwareVideoStabilization by mutableStateOf(false)
+    val frameRates: List<Int> get() = videoRes?.frameRates ?: listOf(30)
+    val isEightK: Boolean get() = mode == CamMode.VIDEO && videoRes?.qualityName == EIGHT_K_QUALITY
+    var timeLapseQuality by mutableStateOf(prefs?.getString("timelapse_quality", "FHD"))
+    val timeLapseFormats: List<VideoResOption>
+        get() = videoResOptions.filter { it.qualityName in listOf("FHD", "HD", "SD") }
+    val timeLapseFormat: VideoResOption?
+        get() = timeLapseFormats.firstOrNull { it.qualityName == timeLapseQuality } ?: timeLapseFormats.firstOrNull()
+
+    fun selectVideoFormat(option: VideoResOption?) {
+        videoRes = option
+        if (fps !in frameRates) fps = frameRates.firstOrNull { it == 30 } ?: frameRates.first()
+    }
 
     var caps by mutableStateOf(DeviceCaps())
     var capsReady by mutableStateOf(false)
     var nightExtAvailable by mutableStateOf(false)
     var bokehExtAvailable by mutableStateOf(false)
+    var hdrExtAvailable by mutableStateOf(false)
+    var autoExtAvailable by mutableStateOf(false)
+    var hdrOn by mutableStateOf(prefs?.getBoolean("hdr_on", false) ?: false)
+    var autoEnhance by mutableStateOf(prefs?.getBoolean("auto_enhance", false) ?: false)
+    var maxPhotoDetail by mutableStateOf(prefs?.getBoolean("max_photo_detail", false) ?: false)
     var nightOn by mutableStateOf(false)
+    var appliedExtension by mutableStateOf(ExtensionMode.NONE)
+    var ultraHdrActive by mutableStateOf(false)
+
+    val uneditedPhoto: Boolean
+        get() = aspect != PhotoAspect.SQUARE && activeGrade() == null && photoConfig().isNeutral
+
+    val useMaxPhotoDetail: Boolean
+        get() = mode == CamMode.PHOTO && !facingFront && desiredSessionId == null &&
+            caps.highDetailPhoto && maxPhotoDetail && uneditedPhoto
 
     var toast by mutableStateOf<String?>(null)
 
@@ -209,9 +241,8 @@ class CameraState(context: Context) {
      *  viewfinder while the pipeline spins up or fails). */
     var eisPreviewLive by mutableStateOf(false)
 
-    /** True while ACTION-EIS records a >1080p selection at its 1080p cap. */
-    val eisCapped: Boolean
-        get() = eisActive && videoRes?.qualityName == "UHD"
+    val supportsSoftwareEisFormat: Boolean
+        get() = videoRes?.qualityName in listOf("FHD", "HD", "SD") && fps == 30
     var timelapseRunning by mutableStateOf(false)
     var timelapseFrames by mutableStateOf(0)
     val timelapseIntervalMs: Long = 1000L
@@ -251,14 +282,6 @@ class CameraState(context: Context) {
         get() = ((16f - apertureF) / (16f - 1.4f)).coerceIn(0.05f, 1f)
 
     /**
-     * Whether the hardware exposes a wider-than-1x view: the logical camera's
-     * zoom-ratio range dips below 1 (fused ultra-wide) or a physical
-     * ultra-wide lens session exists. Only then does the 0.5 stop appear.
-     */
-    val hasUltraWide: Boolean
-        get() = caps.logicalMinZoomRatio < 0.99f || caps.backSessions.any { it.ratio < 0.95f }
-
-    /**
      * Capability-based mode availability for the five real modes.
      * PANO is real (gyro-guided sweep + cylindrical stitch, Pano.kt) and
      * always available — without a gyroscope it falls back to timed
@@ -277,100 +300,42 @@ class CameraState(context: Context) {
     /** ExtensionMode to bind with, or NONE. Portrait=Bokeh, Night=Night extension. */
     val extensionMode: Int
         get() = when {
-            mode == CamMode.PORTRAIT && bokehExtAvailable && !facingFront -> ExtensionMode.BOKEH
-            nightOn && nightExtAvailable && !facingFront && mode == CamMode.PHOTO -> ExtensionMode.NIGHT
+            mode == CamMode.PORTRAIT && bokehExtAvailable -> ExtensionMode.BOKEH
+            nightOn && nightExtAvailable && mode == CamMode.PHOTO -> ExtensionMode.NIGHT
+            hdrOn && hdrExtAvailable && mode == CamMode.PHOTO && !useMaxPhotoDetail -> ExtensionMode.HDR
+            autoEnhance && autoExtAvailable && mode == CamMode.PHOTO && !useMaxPhotoDetail -> ExtensionMode.AUTO
             else -> ExtensionMode.NONE
         }
 
-    /** Widest..longest bindable sessions for the back camera. */
-    fun sessions(): List<LensSession> {
-        val all = caps.backSessions
-        if (all.isEmpty()) return listOf(LensSession(null, 1f, caps.baseEqMm, "1x"))
-        // When the logical camera already fuses the ultrawide (min zoom < 1),
-        // the physical ultrawide session is unnecessary.
-        return if (caps.logicalMinZoomRatio < 1f) {
-            all.filter { it.ratio >= 0.95f || it.cameraId == null }
-                .ifEmpty { all }
-        } else all
-    }
+    val dialMin: Float get() = (currentSessionRatio * sessionMinZoom).coerceAtLeast(0.1f)
+    val dialMax: Float get() = (currentSessionRatio * sessionMaxZoom).coerceAtLeast(dialMin)
 
-    /** Pick the session that should serve [target] absolute zoom ratio. */
-    fun sessionFor(target: Float): LensSession {
-        if (facingFront) return LensSession(null, 1f, caps.baseEqMm, "1x")
-        val list = sessions()
-        var chosen = list.first()
-        for (s in list) {
-            if (target >= s.ratio * 0.98f) chosen = s
-        }
-        return chosen
-    }
+    val canSwitchLens: Boolean
+        get() = !facingFront && !isEightK && !isRecording && !videoPreparing &&
+            !eisActive && !timelapseRunning && !panoSweeping
 
-    /** Raw zoom ceiling before the dial-minimum clamp (no quickStops dependency). */
-    private fun computedMaxZoom(): Float {
-        var m = currentSessionRatio * sessionMaxZoom
-        if (caps.backSessions.any { it.ratio > 1.3f }) m = maxOf(m, 40f)
-        return minOf(40f, m)
-    }
-
-    /**
-     * Absolute ratio of the ultra-wide stop: the physical ultra-wide
-     * session's real ratio when one is bindable, else 0.5 (logical camera
-     * fusing the ultra-wide below 1x). Only meaningful when [hasUltraWide].
-     */
-    private fun uwStopRatio(): Float =
-        caps.backSessions.firstOrNull { it.ratio < 0.95f }?.ratio ?: 0.5f
-
-    /**
-     * Quick-pick zoom stops (absolute ratios) shown as small buttons.
-     * The user's exact rule (iPhone 17 Pro pattern, nothing else):
-     * 0.5 · 1x · 2x · 8x — never a row of integer steps and never a
-     * per-lens telephoto button (a 4x lens does NOT add a 4x button).
-     *
-     *  - 0.5 only when an ultra-wide is hardware-detected (the logical
-     *    camera fuses below 1x, or a physical ultra-wide lens exists);
-     *    the value is the real ultra-wide ratio.
-     *  - 1x (main lens) and 2x are always shown.
-     *  - 8x only when this device's zoom range reaches it. Below that,
-     *    the device's real maximum takes its place (real number label);
-     *    when the maximum is 2x or less, no top stop is shown at all.
-     *
-     * Physical telephoto lenses are still picked up by the zoom engine
-     * itself ([sessionFor]) as the ratio sweeps past them. Continuous
-     * zoom (arc dial via long-press on any stop, pinch, spring) still
-     * runs smoothly to min(40x, device max); these are only the buttons.
-     */
     fun quickStops(): List<Float> {
-        if (facingFront) return listOf(1f)
-        val maxZ = computedMaxZoom()
-        val stops = mutableListOf<Float>()
-        if (hasUltraWide) stops += uwStopRatio()
-        stops += 1f
-        if (maxZ >= 2f) stops += 2f
-        when {
-            maxZ >= 8f -> stops += 8f
-            maxZ > 2f -> stops += maxZ
+        val inRange = if (canSwitchLens) {
+            caps.logicalMinZoomRatio..maxOf(caps.logicalMaxZoomRatio, dialMax)
+        } else {
+            dialMin..dialMax
         }
-        return stops.filter { it <= maxZ + 0.01f }.distinct().sorted()
+        val options = mutableListOf(inRange.start, 1f, 2f)
+        if (!facingFront && !isEightK) options += caps.physicalLensRatios
+        val stops = options.filter { it in inRange }.toMutableList()
+        if (canSwitchLens) stops += caps.backSessions.map { it.ratio }
+        return stops.sorted().distinctBy { (it * 10).roundToInt() }.ifEmpty { listOf(dialMin) }
     }
 
-    val dialMin: Float
-        get() = minOf(
-            quickStops().firstOrNull() ?: 1f,
-            currentSessionRatio * sessionMinZoom
-        ).coerceAtLeast(0.1f)
-
-    /** Absolute zoom ceiling. 2.0.0 (item 3): the rear dial must REACH
-     *  40x — beyond the HAL zoom range the extra reach is applied as a
-     *  Camera2 SCALER_CROP_REGION request via interop (see Controller);
-     *  the displayed ratio/MM follow the requested ratio, and the
-     *  HAL-clamp caveat is stated in the audit report. Front camera keeps
-     *  the device's real maximum. */
-    val dialMax: Float
-        get() = if (facingFront) {
-            computedMaxZoom().coerceAtLeast(dialMin + 1f)
-        } else {
-            40f.coerceAtLeast(dialMin + 1f)
-        }
+    /** Standalone lens switches happen only from a stop, never from a drag. */
+    fun pickedLens(stop: Float): LensSession? {
+        if (!canSwitchLens) return null
+        val logical = LensSession(null, 1f, caps.baseEqMm, "1×")
+        val separate = caps.backSessions.firstOrNull { kotlin.math.abs(it.ratio - stop) < 0.015f }
+        val servedByLogical = stop in caps.logicalMinZoomRatio..caps.logicalMaxZoomRatio &&
+            (stop <= 2f || caps.physicalLensRatios.any { kotlin.math.abs(it - stop) < 0.1f })
+        return if (servedByLogical) logical else separate
+    }
 
     val currentEqMm: Int
         get() = if (caps.baseEqMm > 0f) (zoomRatio * caps.baseEqMm).roundToInt() else 0
@@ -387,8 +352,13 @@ class CameraState(context: Context) {
                 }
             )
             .putBoolean("grid", gridOn)
+            .putBoolean("live_glass", liveGlass)
             .putInt("fps", fps)
-            .putString("video_quality", videoRes?.qualityName)
+            .putString("video_quality", savedQualityName)
+            .putString("timelapse_quality", timeLapseQuality)
+            .putBoolean("hdr_on", hdrOn)
+            .putBoolean("auto_enhance", autoEnhance)
+            .putBoolean("max_photo_detail", maxPhotoDetail)
             .putString("filter_id", filterId)
             .putString("style_id", styleId)
             .putString("portrait_light", portraitLightId)
@@ -402,7 +372,6 @@ class CameraState(context: Context) {
             .putFloat("config_contrast", configContrast)
             .putFloat("config_gamma", configGamma)
             .putFloat("config_denoise", configDenoise)
-            .putBoolean("onboarded", onboardingDone)
             .apply()
     }
 }

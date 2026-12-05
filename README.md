@@ -12,6 +12,40 @@ Two apps live in this repo:
 
 ## Changelog
 
+### Camera26 2.3.0
+
+- QuickTake supports shutter-hold zoom, slide-to-lock, and pinch with a second finger.
+- Live glass uses a downsampled hardware viewfinder sample for refraction, blur and adaptive shading. Settings include a reduced-effects option and opt-in window frame timing.
+- Compatible lenses can capture DNG and use Ultra HDR with supported OEM extensions. Video Formats can copy the public camera and encoder inventory and inspect the last saved clip.
+- The signed release targets the existing Camera26 preview package for an in-place upgrade with the matching certificate.
+
+[Rebuild research, audit and S24 FE qualification protocol](docs/camera26-rebuild.md)
+
+### Camera26 2.2.0 preview
+
+- The viewfinder opens directly with compact graphite controls and a swipeable mode rail. Hold a zoom stop and drag in one gesture. The camera receives the latest zoom request as soon as it can apply it.
+- Unedited photos use the camera's Ultra HDR JPEG when the camera and session support it. The Photo tools include manufacturer auto scene processing on supported lenses.
+- Video offers the lens's compatible HLG, HDR10, and HDR10+ profiles. The 8K path also checks exposed main rear camera IDs and validates saved clip dimensions before publishing to Gallery.
+- Open the format picker in Video to see the 8K status and copy the camera report.
+
+[Plan and Galaxy S24 FE acceptance checks](docs/camera26-capture-and-interface-plan.md)
+
+### Camera26 2.1.0
+
+- Standard photos use CameraX's quality capture mode and save the JPEG directly. HDR, Night, and Max Detail appear when the selected camera exposes those capabilities.
+- The video format panel shows the selected lens's supported resolutions and frame rates. Devices that expose a compatible 10-bit HLG profile can record HDR video.
+- The rear camera can record 7680 × 4320 through Camera2 when both the camera stream and hardware encoder support it. This varies with the device and firmware. Software gyro stabilization stays at 1080p or below at 30 fps.
+- The zoom wheel follows the drag directly and uses the range reported by the active camera. A standalone lens switch is available from its zoom button while the camera is idle.
+- The camera controls use new translucent surfaces and a dedicated zoom button. The debug build installs as a preview alongside the original app.
+
+Build the camera with JDK 17 and Android SDK 36. The screenshot tests also use the Android SDK 35 platform for their renderer. CameraX 1.6.2 uses Android's current manufacturer extension interface for HDR and Night capture.
+
+```sh
+./gradlew :camera26:assembleDebug :camera26:verifyPaparazziDebug
+```
+
+Run hardware acceptance on the target Galaxy after building. Compare an indoor photo and a night photo at 1×, drag the wheel through the available lens stops, and record supported 4K and 8K clips. Check the saved dimensions, audio, and orientation in Gallery.
+
 ### Kamera iOS (camera26) 2.0.0 — 2026-10-04
 
 Latest fix round (fix11, from on-device testing of the previous build on an

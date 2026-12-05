@@ -148,7 +148,7 @@ private fun PermissionScreen(
         if (permanent) {
             Text(
                 "Izin kamera dimatikan. Aktifkan lewat Pengaturan sistem untuk melanjutkan.",
-                color = IosYellow,
+                color = CameraAccent,
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center
             )
@@ -156,7 +156,7 @@ private fun PermissionScreen(
             Button(
                 onClick = onOpenSettings,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = IosYellow,
+                    containerColor = CameraAccent,
                     contentColor = Color.Black
                 ),
                 shape = RoundedCornerShape(50)
@@ -167,7 +167,7 @@ private fun PermissionScreen(
             Button(
                 onClick = onRequest,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = IosYellow,
+                    containerColor = CameraAccent,
                     contentColor = Color.Black
                 ),
                 shape = RoundedCornerShape(50)
