@@ -26,4 +26,12 @@ class ZoomRequestsTest {
         assertNull(requests.complete(old))
         assertEquals(3f, checkNotNull(requests.complete(current)).ratio, 0f)
     }
+
+    @Test
+    fun aRejectedZoomRatioCanBeRequestedAgain() {
+        val requests = ZoomRequests()
+        val attempted = checkNotNull(requests.offer(2f))
+        assertNull(requests.complete(attempted, applied = false))
+        assertEquals(2f, checkNotNull(requests.offer(2f)).ratio, 0f)
+    }
 }

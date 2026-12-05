@@ -41,6 +41,10 @@ import kotlinx.coroutines.withContext
 
 /** Reviews the original stored media. The decoded bitmap is used only for display. */
 class CaptureReviewActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(newBase.cameraEnglishContext())
+    }
+
     private var player: VideoView? = null
     private var playing by mutableStateOf(false)
 

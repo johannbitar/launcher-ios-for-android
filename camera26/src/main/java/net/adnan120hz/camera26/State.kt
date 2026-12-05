@@ -25,13 +25,14 @@ enum class FlashSetting { OFF, AUTO, ON }
 
 enum class PhotoAspect { RATIO_4_3, RATIO_16_9, SQUARE }
 
-enum class SheetKind { NONE, GRID, FLASH, EXPOSURE, TIMER, ASPECT, RESOLUTION, FILTER, STYLES, APERTURE, ACTION, CONFIG }
+enum class SheetKind { NONE, GRID, FLASH, EXPOSURE, TIMER, ASPECT, RESOLUTION, FILTER, STYLES, APERTURE, ACTION, CONFIG, PHOTO_RESOLUTION }
 
 data class VideoResOption(
     val label: String,
     val qualityName: String,
     val frameRates: List<Int> = listOf(30),
-    val dynamicRange: DynamicRange = DynamicRange.SDR
+    val dynamicRange: DynamicRange = DynamicRange.SDR,
+    val detailBitrate: Int? = null
 )
 
 class CameraState(context: Context) {
@@ -86,12 +87,8 @@ class CameraState(context: Context) {
 
     var zoomDialDragging by mutableStateOf(false)
 
-    // Developer and project information, available from Settings.
-    var onboardingVisible by mutableStateOf(false)
 
     /** Latest GitHub camera release found by the update checker (runtime). */
-    var updateTag by mutableStateOf<String?>(null)
-    var updateUrl by mutableStateOf<String?>(null)
 
     // CONFIG (this app's own photo-quality settings, PhotoConfig.kt):
     // five real adjustments applied to captured photos, persisted.
@@ -147,9 +144,18 @@ class CameraState(context: Context) {
     var countdown by mutableStateOf<Int?>(null)
     var isRecording by mutableStateOf(false)
     var recordSeconds by mutableStateOf(0)
+    var fastShutter by mutableStateOf(prefs?.getBoolean("fast_shutter", true) ?: true)
+    var fastShutterAvailable by mutableStateOf(false)
+    var fastShutterActive by mutableStateOf(false)
+    var lowLatencyPhoto by mutableStateOf(false)
+    var computationalPhoto by mutableStateOf(false)
+    var automaticTone by mutableStateOf(prefs?.getBoolean("automatic_tone", false) ?: false)
+    var photoFormats by mutableStateOf(PhotoFormats())
+    var photoResolution by mutableStateOf(prefs?.getInt("photo_resolution", 12) ?: 12)
+    var boundPhotoSize by mutableStateOf<android.util.Size?>(null)
     var rawAvailable by mutableStateOf(false)
     var rawRequested by mutableStateOf(false)
-    var pinchActive = false
+    var pinchActive by mutableStateOf(false)
     var quickTake by mutableStateOf(false)
     var quickTakeLockArmed by mutableStateOf(false)
     var quickTakeLocked by mutableStateOf(false)
@@ -157,6 +163,7 @@ class CameraState(context: Context) {
     var thumbBitmap by mutableStateOf<Bitmap?>(null)
     var thumbUri by mutableStateOf<Uri?>(null)
 
+    var detailVideo by mutableStateOf(prefs?.getBoolean("detail_video", false) ?: false)
     var videoResOptions by mutableStateOf<List<VideoResOption>>(emptyList())
     var videoCameraId by mutableStateOf<String?>(null)
     var eightKStatus by mutableStateOf("Checking 8K support…")
@@ -167,7 +174,7 @@ class CameraState(context: Context) {
     var videoPreparing by mutableStateOf(false)
     var hardwareVideoStabilization by mutableStateOf(false)
     val frameRates: List<Int> get() = videoRes?.frameRates ?: listOf(30)
-    val isEightK: Boolean get() = mode == CamMode.VIDEO && videoRes?.qualityName == EIGHT_K_QUALITY
+    val isNativeVideo: Boolean get() = mode == CamMode.VIDEO && isNativeVideoQuality(videoRes?.qualityName)
     var timeLapseQuality by mutableStateOf(prefs?.getString("timelapse_quality", "FHD"))
     val timeLapseFormats: List<VideoResOption>
         get() = videoResOptions.filter { it.qualityName in listOf("FHD", "HD", "SD") }
@@ -311,7 +318,7 @@ class CameraState(context: Context) {
     val dialMax: Float get() = (currentSessionRatio * sessionMaxZoom).coerceAtLeast(dialMin)
 
     val canSwitchLens: Boolean
-        get() = !facingFront && !isEightK && !isRecording && !videoPreparing &&
+        get() = !facingFront && !isNativeVideo && !isRecording && !videoPreparing &&
             !eisActive && !timelapseRunning && !panoSweeping
 
     fun quickStops(): List<Float> {
@@ -321,10 +328,11 @@ class CameraState(context: Context) {
             dialMin..dialMax
         }
         val options = mutableListOf(inRange.start, 1f, 2f)
-        if (!facingFront && !isEightK) options += caps.physicalLensRatios
+        if (!facingFront && !isNativeVideo) options += caps.physicalLensRatios
         val stops = options.filter { it in inRange }.toMutableList()
         if (canSwitchLens) stops += caps.backSessions.map { it.ratio }
-        return stops.sorted().distinctBy { (it * 10).roundToInt() }.ifEmpty { listOf(dialMin) }
+        // Keep the logical minimum when an adjacent standalone lens rounds to the same label.
+        return stops.distinctBy { (it * 10).roundToInt() }.sorted().ifEmpty { listOf(dialMin) }
     }
 
     /** Standalone lens switches happen only from a stop, never from a drag. */
@@ -353,6 +361,10 @@ class CameraState(context: Context) {
             )
             .putBoolean("grid", gridOn)
             .putBoolean("live_glass", liveGlass)
+            .putBoolean("fast_shutter", fastShutter)
+            .putInt("photo_resolution", photoResolution)
+            .putBoolean("automatic_tone", automaticTone)
+            .putBoolean("detail_video", detailVideo)
             .putInt("fps", fps)
             .putString("video_quality", savedQualityName)
             .putString("timelapse_quality", timeLapseQuality)

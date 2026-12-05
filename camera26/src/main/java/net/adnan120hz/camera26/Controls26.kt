@@ -93,9 +93,6 @@ internal fun bottomStripHeightDp(state: CameraState): Float =
         state.mode == CamMode.PORTRAIT && state.sheet == SheetKind.NONE
     ) PORTRAIT_BAR_HEIGHT_DP else 0f
 
-/** Height of the top pills (40dp touch boxes + 1dp glass padding ×2). */
-private val TOP_PILL_HEIGHT_DP = 42.dp
-
 @Composable
 private fun GlassPill(
     modifier: Modifier = Modifier,
@@ -121,15 +118,7 @@ fun Controls26(state: CameraState, actions: CameraActions) {
             // Preview region: the top bar floats over the preview, and
             // the zoom row rides the preview's bottom edge (iOS-style).
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-                // The top pills live fully inside the black band between
-                // the status bar and the preview's top edge, vertically
-                // CENTRED in that band: never riding on the preview image
-                // (the fix4 placement sat too low) and never floating up
-                // against the status bar (fix3). When a photo-family aspect
-                // letterboxes the preview, the image starts lower in the
-                // region and the band grows; the pills stay centred in it.
-                // Full-bleed modes have no black band (imageTop == 0) and
-                // keep the classic top inset over the preview.
+                // Anchor controls to the visible scene so glass can sample a real backdrop.
                 val letterboxedMode = state.mode == CamMode.PHOTO ||
                     state.mode == CamMode.PORTRAIT || state.mode == CamMode.TIME_LAPSE
                 val previewArea = previewAreaDp(
@@ -144,14 +133,7 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                 val statusTopDp = with(density) {
                     WindowInsets.statusBars.getTop(density).toDp()
                 }
-                // Band = status-bar bottom .. preview top edge. Centre the
-                // pill in it. The Row below already applies
-                // statusBarsPadding() + 8dp, so only the surplus over that
-                // classic position is added (never negative).
-                val bandHDp = (imageTopDp - statusTopDp).coerceAtLeast(0.dp)
-                val pillCentredTopDp = statusTopDp + (bandHDp - TOP_PILL_HEIGHT_DP) / 2f
-                val pillExtraTop =
-                    (pillCentredTopDp - statusTopDp - 8.dp).coerceAtLeast(0.dp)
+                val pillExtraTop = (imageTopDp - statusTopDp).coerceAtLeast(0.dp)
                 Column {
                     // ---------------------------------------------- top bar
                     Row(
@@ -190,19 +172,29 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                                     state.rawRequested && state.rawAvailable && state.uneditedPhoto -> "RAW DNG"
                                     state.useMaxPhotoDetail -> "Max detail"
                                     state.ultraHdrActive -> "Ultra HDR"
+                                    state.fastShutterActive || state.lowLatencyPhoto -> "Fast JPEG"
+                                    state.computationalPhoto -> "Downsampled"
                                     state.appliedExtension == androidx.camera.extensions.ExtensionMode.AUTO -> "Auto scene"
                                     state.appliedExtension == androidx.camera.extensions.ExtensionMode.HDR -> "HDR"
                                     else -> null
                                 }
-                                if (qualityLabel != null) {
-                                    GlassPill(
-                                        Modifier.height(42.dp).clickable {
-                                            actions.onOpenSheet(SheetKind.GRID)
-                                        }
-                                    ) {
-                                        Text(qualityLabel, color = CameraAccent,
-                                            fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                val measured = state.boundPhotoSize
+                                val resolutionLabel = if (state.sessionBound && state.computationalPhoto) {
+                                    "24 MP"
+                                } else if (state.sessionBound && measured != null) {
+                                    "${(measured.width.toLong() * measured.height / 1e6).roundToInt()} MP"
+                                } else "Photo"
+                                GlassPill(
+                                    Modifier.height(42.dp).clickable { actions.onOpenSheet(SheetKind.PHOTO_RESOLUTION) },
+                                    hPad = 12.dp
+                                ) {
+                                    val label = when {
+                                        resolutionLabel == "Photo" -> qualityLabel ?: resolutionLabel
+                                        qualityLabel == "RAW DNG" -> "$resolutionLabel RAW"
+                                        else -> resolutionLabel
                                     }
+                                    Text(label, color = Color.White,
+                                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 }
                             } else {
                                 Spacer(Modifier.width(1.dp))
@@ -300,6 +292,14 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                                 }
                             }
                         }
+                    }
+
+                    AnimatedVisibility(
+                        visible = state.sheet == SheetKind.PHOTO_RESOLUTION,
+                        enter = if (inspection) EnterTransition.None else fadeIn(),
+                        exit = if (inspection) ExitTransition.None else fadeOut()
+                    ) {
+                        PhotoResolutionCard(state, actions, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                     }
 
                     AnimatedVisibility(
@@ -441,9 +441,9 @@ fun Controls26(state: CameraState, actions: CameraActions) {
 private fun PanoGuide(state: CameraState, actions: CameraActions) {
     val hint = when {
         state.panoStitching -> "Menyimpan panorama…"
-        state.panoSweeping && state.panoTooFast -> "Terlalu cepat — geser lebih pelan"
-        state.panoSweeping -> "Tetap geser perlahan…"
-        else -> "Ketuk tombol rana, lalu geser HP perlahan"
+        state.panoSweeping && state.panoTooFast -> "Pan more slowly."
+        state.panoSweeping -> "Keep panning slowly…"
+        else -> "Tap the shutter and pan slowly."
     }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(
@@ -623,8 +623,9 @@ private fun ModeRail(state: CameraState, actions: CameraActions) {
             }
     ) {
         val width = maxWidth / modes.size
+        val indicatorWidth = width - 6.dp
         val position by animateDpAsState(
-            targetValue = width * modes.indexOf(state.mode) + (width - 16.dp) / 2,
+            targetValue = width * modes.indexOf(state.mode) + 3.dp,
             animationSpec = spring(dampingRatio = 0.92f, stiffness = Spring.StiffnessMedium),
             label = "selected mode"
         )
@@ -635,15 +636,14 @@ private fun ModeRail(state: CameraState, actions: CameraActions) {
         )
         Box(
             Modifier
-                .align(Alignment.BottomStart)
-                .padding(bottom = 2.dp)
+                .align(Alignment.CenterStart)
                 .offset {
-                    val max = (maxWidth - 16.dp).roundToPx().coerceAtLeast(0)
+                    val max = (maxWidth - indicatorWidth).roundToPx().coerceAtLeast(0)
                     IntOffset((position.roundToPx() + state.carouselDragPx * 0.16f).roundToInt().coerceIn(0, max), 0)
                 }
-                .size(16.dp, 2.dp)
+                .size(indicatorWidth, 30.dp)
                 .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
-                .background(CameraAccent, CircleShape)
+                .background(Color.White.copy(alpha = 0.13f), CircleShape)
         )
         Row(Modifier.fillMaxSize()) {
             modes.forEach { mode ->
@@ -686,7 +686,8 @@ private data class SheetItem(
 @Composable
 private fun Sheet26(state: CameraState, actions: CameraActions, modifier: Modifier = Modifier) {
     val inspection = LocalInspectionMode.current
-    val visible = state.sheet != SheetKind.NONE && state.sheet != SheetKind.RESOLUTION
+    val visible = state.sheet != SheetKind.NONE && state.sheet != SheetKind.RESOLUTION &&
+        state.sheet != SheetKind.PHOTO_RESOLUTION
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
@@ -820,7 +821,7 @@ private fun SheetGrid26(state: CameraState, actions: CameraActions) {
             // CONFIG: this app's own photo-quality configuration
             // (presets + sharpness/saturation/contrast/gamma/denoise,
             // applied for real at capture — see PhotoConfig.kt).
-            items += SheetItem("CONFIG", !state.photoConfig().isNeutral,
+            items += SheetItem("ADJUSTMENTS", !state.photoConfig().isNeutral,
                 { actions.onOpenSheet(SheetKind.CONFIG) }) { c ->
                 ConfigGlyph(c, Modifier.size(28.dp))
             }
@@ -847,7 +848,7 @@ private fun SheetGrid26(state: CameraState, actions: CameraActions) {
                 }
             } else {
                 SheetItem("ACTION", false,
-                    { state.toast = "Stabilisasi ACTION tidak didukung di perangkat ini" },
+                    { state.toast = "Action stabilization is unavailable on this device." },
                     enabled = false) { c -> RunnerGlyph(c, Modifier.size(28.dp), off = true) }
             }
         }
@@ -985,7 +986,7 @@ private fun PortraitLightBar(state: CameraState) {
                                 // it ("CONTOUR LIGHT" twice on screen).
                             } else {
                                 state.toast =
-                                    "${light.preset.label} belum tersedia di perangkat ini"
+                                    "${light.preset.label} is unavailable on this device."
                             }
                         },
                     contentAlignment = Alignment.Center

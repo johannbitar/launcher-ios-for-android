@@ -27,8 +27,14 @@ import androidx.camera.video.VideoCapture
 import kotlin.math.abs
 
 internal const val EIGHT_K_QUALITY = "8KUHD"
+internal fun isNativeVideoQuality(quality: String?): Boolean =
+    quality == EIGHT_K_QUALITY || quality?.startsWith("HIGH_SPEED_") == true
 
-internal data class EightKProfile(
+internal fun highSpeedQuality(size: Size, fps: Int): String = "HIGH_SPEED_${size.width}x${size.height}_$fps"
+
+internal fun highSpeedRejection(cameraId: String, quality: String): String = "$cameraId/$quality"
+
+internal data class NativeVideoProfile(
     val cameraId: String,
     val size: Size,
     val previewSize: Size,
@@ -40,20 +46,23 @@ internal data class EightKProfile(
     val maximumSensorResolution: Boolean,
     val maxZoom: Float,
     val torch: Boolean,
-    val opticalStabilization: Boolean
+    val opticalStabilization: Boolean,
+    val highSpeedPreviewRate: Range<Int>? = null
 )
 
 internal data class CameraVideoFormats(
     val options: List<VideoResOption>,
-    val eightK: EightKProfile?,
-    val eightKStatus: String
+    val eightK: NativeVideoProfile?,
+    val eightKStatus: String,
+    val highSpeed: Map<String, NativeVideoProfile>
 )
 
 internal fun readVideoFormats(
     context: Context,
     info: CameraInfo,
     includeAlternateMain: Boolean,
-    rejectedCameraIds: Set<String>
+    rejectedCameraIds: Set<String>,
+    rejectedHighSpeedIds: Set<String>
 ): CameraVideoFormats {
     val cameraId = info.camera2Id()
     val manager = checkNotNull(context.getSystemService(CameraManager::class.java))
@@ -93,7 +102,8 @@ internal fun readVideoFormats(
         Triple("SD", "SD", Quality.SD)
     ).mapNotNull { (label, name, quality) ->
         if (quality !in qualities) return@mapNotNull null
-        VideoResOption(label, name, ratesFor(quality, DynamicRange.SDR))
+        VideoResOption(label, name, ratesFor(quality, DynamicRange.SDR),
+            detailBitrate = detailVideoBitrate(cameraId, quality))
     }
 
     val eightK = findEightKProfile(manager, cameraId, chars, includeAlternateMain, rejectedCameraIds)
@@ -109,11 +119,74 @@ internal fun readVideoFormats(
             else VideoResOption("${standard.label} $label", "${qualityName}_$name", ratesFor(quality, range), range)
         }
     }
+    val highSpeed = runCatching { readHighSpeedProfiles(cameraId, chars, map, rejectedHighSpeedIds) }
+        .getOrDefault(emptyMap())
+    val speedOptions = highSpeed.map { (name, profile) ->
+        val resolution = if (profile.size.height == 2160) "4K" else "${profile.size.height}p"
+        VideoResOption("$resolution · ${profile.fps}", name, listOf(profile.fps))
+    }
     return CameraVideoFormats(
-        options + hdr + listOfNotNull(eightK.profile?.let { VideoResOption("8K", EIGHT_K_QUALITY, listOf(it.fps)) }),
+        options + hdr + listOfNotNull(
+            eightK.profile?.let { VideoResOption("8K", EIGHT_K_QUALITY, listOf(it.fps)) }
+        ) + speedOptions,
         eightK.profile,
-        eightK.detail
+        eightK.detail,
+        highSpeed
     )
+}
+
+private fun detailVideoBitrate(cameraId: String, quality: Quality): Int? {
+    if (Build.VERSION.SDK_INT < 31) return null
+    val profile = when (quality) {
+        Quality.UHD -> CamcorderProfile.QUALITY_2160P
+        Quality.FHD -> CamcorderProfile.QUALITY_1080P
+        else -> return null
+    }
+    val video = runCatching { CamcorderProfile.getAll(cameraId, profile) }.getOrNull()
+        ?.videoProfiles?.firstOrNull { it.bitrate > 0 && (Build.VERSION.SDK_INT < 33 || it.bitDepth == 8) }
+        ?: return null
+    val target = (video.bitrate * 5L / 4L).coerceAtMost(120_000_000).toInt()
+    return target.takeIf { it > video.bitrate }
+}
+
+private fun readHighSpeedProfiles(
+    cameraId: String,
+    chars: CameraCharacteristics,
+    map: StreamConfigurationMap?,
+    rejected: Set<String>
+): Map<String, NativeVideoProfile> {
+    if (map == null || chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+            ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO) != true
+    ) return emptyMap()
+    val previewSizes = map.getOutputSizes(SurfaceTexture::class.java).orEmpty().toSet()
+    val maxZoom = if (Build.VERSION.SDK_INT >= 30) {
+        chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.upper
+    } else null
+    return buildMap {
+        for (size in map.highSpeedVideoSizes.sortedByDescending { it.width.toLong() * it.height }) {
+            if (size !in previewSizes) continue
+            val ranges = map.getHighSpeedVideoFpsRangesFor(size)
+            for (fixed in ranges.filter { it.lower == it.upper && it.upper in 120..480 }.sortedBy { it.upper }) {
+                val fps = fixed.upper
+                val quality = highSpeedQuality(size, fps)
+                if (highSpeedRejection(cameraId, quality) in rejected) continue
+                val previewRate = ranges.filter { it.upper == fps && it.lower < fps }.minByOrNull { it.lower }
+                    ?: continue
+                val codec = findVideoEncoder(size, fps) ?: continue
+                val targetBitrate = (45_000_000.0 * (size.width.toLong() * size.height / 2_073_600.0) *
+                    (fps / 120.0)).toInt().coerceIn(12_000_000, 120_000_000)
+                put(quality, NativeVideoProfile(
+                    cameraId = cameraId, size = size, previewSize = size, fps = fps, aeRange = fixed,
+                    encoder = codec.encoder,
+                    bitrate = targetBitrate.coerceIn(codec.bitrateRange.lower, codec.bitrateRange.upper),
+                    sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90,
+                    maximumSensorResolution = false,
+                    maxZoom = maxZoom ?: chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f,
+                    torch = false, opticalStabilization = false, highSpeedPreviewRate = previewRate
+                ))
+            }
+        }
+    }
 }
 
 private fun sessionFrameRates(info: CameraInfo, quality: Quality, range: DynamicRange): Set<Range<Int>> {
@@ -132,7 +205,7 @@ private enum class EightKStage { STREAM, PREVIEW, RATE, ENCODER, SESSION, AVAILA
 private data class EightKProbe(
     val stage: EightKStage,
     val detail: String,
-    val profile: EightKProfile? = null
+    val profile: NativeVideoProfile? = null
 )
 
 private fun findEightKProfile(
@@ -216,7 +289,7 @@ private fun readEightKProfile(
     val maxZoom = if (Build.VERSION.SDK_INT >= 30) {
         chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.upper
     } else null
-    val profile = EightKProfile(
+    val profile = NativeVideoProfile(
         cameraId, size, previewSize, fps, aeRange, codec.encoder, bitrate,
         chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90,
         maximumSensorResolution,

@@ -55,7 +55,7 @@ import kotlin.math.abs
  *   Camera2 -> SurfaceTexture (OES) -> OpenGL ES warp pass
  *     -> the same warped output is drawn to the preview surface AND,
  *        while recording, to a MediaCodec encoder surface -> MediaMuxer
- *        -> MP4 in Movies/Camera26.
+ *        -> MP4 in Movies/Aperture Camera.
  *
  * The warp rotates each frame by the gyro trajectory correction
  * (trajectory-smoothed orientation vs the frame's raw orientation,
@@ -221,14 +221,14 @@ class EisPipeline(private val context: Context) {
                     if (running && framesDrawn.get() == 0L) {
                         mainHandler.post {
                             listener?.onFailed(
-                                "Pipeline EIS tidak menampilkan frame di perangkat ini"
+                                "Stabilization did not receive frames from this camera."
                             )
                         }
                     }
                 }, FRAME_WATCHDOG_MS)
             } catch (e: Throwable) {
                 cleanupOnThread()
-                mainHandler.post { listener?.onFailed(e.message ?: "EIS tidak dapat dimulai") }
+                mainHandler.post { listener?.onFailed(e.message ?: "Could not start stabilization.") }
             }
         }
     }
@@ -343,7 +343,7 @@ class EisPipeline(private val context: Context) {
     }
 
     private fun startOnThread(front: Boolean) {
-        if (!gyro.available) throw IllegalStateException("Gyroscope tidak tersedia")
+        if (!gyro.available) throw IllegalStateException("Gyroscope is unavailable.")
         val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
         val targetFacing = if (front) {
             CameraCharacteristics.LENS_FACING_FRONT
@@ -353,7 +353,7 @@ class EisPipeline(private val context: Context) {
         val cameraId = cm.cameraIdList.firstOrNull { id ->
             cm.getCameraCharacteristics(id)
                 .get(CameraCharacteristics.LENS_FACING) == targetFacing
-        } ?: throw IllegalStateException("Kamera tidak ditemukan")
+        } ?: throw IllegalStateException("Camera could not be found.")
 
         val chars = cm.getCameraCharacteristics(cameraId)
         sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
@@ -384,13 +384,13 @@ class EisPipeline(private val context: Context) {
         cropCurrent = EisTuning.CROP_INITIAL
         initGl()
 
-        val st = surfaceTexture ?: throw IllegalStateException("SurfaceTexture gagal")
+        val st = surfaceTexture ?: throw IllegalStateException("Could not create a preview surface.")
         cameraSurface = Surface(st)
 
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            throw IllegalStateException("Izin kamera belum diberikan")
+            throw IllegalStateException("Camera permission is required.")
         }
         val openLatch = CountDownLatch(1)
         var openError: Throwable? = null
@@ -412,14 +412,14 @@ class EisPipeline(private val context: Context) {
             }
         }, handler)
         if (!openLatch.await(3, TimeUnit.SECONDS)) {
-            throw IllegalStateException("Timeout membuka kamera")
+            throw IllegalStateException("The camera did not open in time.")
         }
         openError?.let { throw it }
-        val device = cameraDevice ?: throw IllegalStateException("Kamera gagal dibuka")
+        val device = cameraDevice ?: throw IllegalStateException("Could not open the camera.")
 
         val sessionLatch = CountDownLatch(1)
         var sessionError: Throwable? = null
-        val surface = cameraSurface ?: throw IllegalStateException("Surface kamera tidak ada")
+        val surface = cameraSurface ?: throw IllegalStateException("Camera surface is unavailable.")
         @Suppress("DEPRECATION")
         device.createCaptureSession(
             listOf(surface),
@@ -430,14 +430,14 @@ class EisPipeline(private val context: Context) {
                 }
 
                 override fun onConfigureFailed(s: CameraCaptureSession) {
-                    sessionError = IllegalStateException("Sesi kamera gagal")
+                    sessionError = IllegalStateException("Could not configure the camera session.")
                     sessionLatch.countDown()
                 }
             },
             handler
         )
         if (!sessionLatch.await(3, TimeUnit.SECONDS)) {
-            throw IllegalStateException("Timeout sesi kamera")
+            throw IllegalStateException("The camera session did not start in time.")
         }
         sessionError?.let { throw it }
         applyRepeatingRequest()
@@ -571,14 +571,14 @@ class EisPipeline(private val context: Context) {
         videoCodec = codec
 
         // Encoder EGL window surface sharing the pipeline GL context.
-        val display = eglDisplay ?: throw IllegalStateException("EGL belum siap")
-        val encSurface = encoderInputSurface ?: throw IllegalStateException("Surface encoder tidak ada")
+        val display = eglDisplay ?: throw IllegalStateException("The graphics context is not ready.")
+        val encSurface = encoderInputSurface ?: throw IllegalStateException("The encoder surface is unavailable.")
         encoderEglSurface = EGL14.eglCreateWindowSurface(
             display, eglConfig, encSurface,
             intArrayOf(EGL14.EGL_NONE), 0
         )
         if (encoderEglSurface == null || encoderEglSurface == EGL14.EGL_NO_SURFACE) {
-            throw IllegalStateException("Surface encoder GL gagal")
+            throw IllegalStateException("Could not create the graphics encoder surface.")
         }
 
         recordTempFile = File(context.cacheDir, "eis_${System.currentTimeMillis()}.mp4")
@@ -863,7 +863,7 @@ class EisPipeline(private val context: Context) {
                 put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
                 put(
                     MediaStore.Video.Media.RELATIVE_PATH,
-                    Environment.DIRECTORY_MOVIES + "/Camera26"
+                    Environment.DIRECTORY_MOVIES + "/Aperture Camera"
                 )
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
@@ -886,12 +886,12 @@ class EisPipeline(private val context: Context) {
     private fun initGl() {
         val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
         if (display == null || display == EGL14.EGL_NO_DISPLAY) {
-            throw IllegalStateException("EGL display tidak tersedia")
+            throw IllegalStateException("The EGL display is unavailable.")
         }
         eglDisplay = display
         val version = IntArray(2)
         if (!EGL14.eglInitialize(display, version, 0, version, 1)) {
-            throw IllegalStateException("EGL gagal inisialisasi")
+            throw IllegalStateException("Could not initialize EGL.")
         }
         val configAttribs = intArrayOf(
             EGL14.EGL_RED_SIZE, 8,
@@ -908,7 +908,7 @@ class EisPipeline(private val context: Context) {
         if (!EGL14.eglChooseConfig(display, configAttribs, 0, configs, 0, 1, numConfigs, 0) ||
             numConfigs[0] <= 0
         ) {
-            throw IllegalStateException("Konfigurasi EGL tidak ditemukan")
+            throw IllegalStateException("Could not find an EGL configuration.")
         }
         eglConfig = configs[0]
         eglContext = EGL14.eglCreateContext(
@@ -916,17 +916,17 @@ class EisPipeline(private val context: Context) {
             intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
         )
         if (eglContext == null || eglContext == EGL14.EGL_NO_CONTEXT) {
-            throw IllegalStateException("Konteks EGL gagal")
+            throw IllegalStateException("Could not create the EGL context.")
         }
-        val pv = previewSurface ?: throw IllegalStateException("Surface pratinjau tidak ada")
+        val pv = previewSurface ?: throw IllegalStateException("The preview surface is unavailable.")
         previewEglSurface = EGL14.eglCreateWindowSurface(
             display, eglConfig, pv, intArrayOf(EGL14.EGL_NONE), 0
         )
         if (previewEglSurface == null || previewEglSurface == EGL14.EGL_NO_SURFACE) {
-            throw IllegalStateException("Surface GL pratinjau gagal")
+            throw IllegalStateException("Could not create the graphics preview surface.")
         }
         if (!EGL14.eglMakeCurrent(display, previewEglSurface, previewEglSurface, eglContext)) {
-            throw IllegalStateException("EGL makeCurrent gagal")
+            throw IllegalStateException("Could not activate the EGL context.")
         }
 
         val texIds = IntArray(1)
@@ -1002,7 +1002,7 @@ class EisPipeline(private val context: Context) {
             if (status[0] == 0) {
                 val log = GLES20.glGetShaderInfoLog(shader)
                 GLES20.glDeleteShader(shader)
-                throw IllegalStateException("Shader gagal: $log")
+                throw IllegalStateException("Shader compilation failed: $log")
             }
             return shader
         }
@@ -1015,7 +1015,7 @@ class EisPipeline(private val context: Context) {
         val status = IntArray(1)
         GLES20.glGetProgramiv(prog, GLES20.GL_LINK_STATUS, status, 0)
         if (status[0] == 0) {
-            throw IllegalStateException("Program GL gagal link")
+            throw IllegalStateException("Could not link the graphics program.")
         }
         return prog
     }

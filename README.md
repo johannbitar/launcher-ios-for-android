@@ -12,6 +12,17 @@ Two apps live in this repo:
 
 ## Changelog
 
+### Camera26 2.3.1
+
+- The ARM64 release keeps the package ID and signing certificate used by 2.3.0, so a working 2.3.0 installation can be updated in place.
+- Photo can open before the video format probes run. Video and Time-lapse wait for the active lens’s formats, and QuickTake restores Photo when a temporary recording session cannot start.
+- Zoom presets animate in logarithmic zoom space. CameraX takes one sample per display frame and keeps only its newest pending hardware request. The dial stays open during a pinch, and glass readbacks pause during direct zoom.
+- Glass controls sit over the viewfinder, with a quick aspect control, an updated mode selector and a matching zoom wheel.
+- Photo preserves the selected lens and can use an Ultra HDR still-only session where simultaneous video would prevent HDR. Max Detail and DNG prioritize the largest eligible still stream. Up to three still requests can be pending, and native file writes use a separate worker from photo edits.
+- Camera Settings offers a native Fast shutter path on supported JPEG sessions and an Automatic tone option that saves a separate copy for eligible backlit SDR photos. The report includes actual CameraX capture and save callback timings.
+- Supported SDR 4K and 1080p profiles offer an optional higher bitrate. A separate Camera2 mode offers 1080p/120 only on a lens that reports a constrained high-speed session and a matching hardware encoder. Actual recorded cadence appears in the camera report.
+- The distributed APK is a single ARM64 package signed with APK Signature Schemes v2 and v3.
+
 ### Camera26 2.3.0
 
 - QuickTake supports shutter-hold zoom, slide-to-lock, and pinch with a second finger.

@@ -53,4 +53,29 @@ class ShutterGestureTest {
         assertFalse(touch.beginHold())
         assertEquals(ShutterGesture.Action.NONE, touch.move(0f, 0f, 0f, false, false, false))
     }
+
+    @Test fun upwardDragCanStartRecordingAndKeepZooming() {
+        val touch = ShutterGesture(70f, 8f)
+        assertEquals(ShutterGesture.Action.NONE, touch.move(3f, -12f, -12f, false, true, false))
+        assertEquals(
+            ShutterGesture.Action.BEGIN_HOLD_AND_ZOOM,
+            touch.move(3f, -24f, -12f, false, true, false, canDragToRecord = true)
+        )
+        assertEquals(ShutterGesture.Action.ZOOM, touch.move(3f, -40f, -16f, false, true, false))
+        assertEquals(ShutterGesture.Action.NONE, touch.move(3f, -40f, 0f, false, false, false))
+    }
+
+    @Test fun secondFingerBeforeHoldCannotCauseAnAccidentalPhoto() {
+        val touch = ShutterGesture(70f, 8f)
+        touch.move(4f, 6f, 6f, true, true, false)
+        assertEquals(ShutterGesture.Action.NONE, touch.move(4f, 6f, 0f, false, false, false))
+    }
+
+    @Test fun pinchBeforeHoldKeepsTheOriginalPointerEligibleAndPinchCannotArmLock() {
+        val touch = ShutterGesture(70f, 8f)
+        touch.move(80f, -15f, -15f, true, true, false)
+        assertTrue(touch.beginHold())
+        touch.move(85f, -16f, -1f, false, true, false)
+        assertFalse(touch.lockArmed)
+    }
 }

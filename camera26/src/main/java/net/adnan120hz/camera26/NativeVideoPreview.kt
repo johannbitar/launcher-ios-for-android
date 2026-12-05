@@ -12,7 +12,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 
 @Composable
 internal fun NativeVideoPreview(
-    profile: EightKProfile,
+    profile: NativeVideoProfile,
     modifier: Modifier = Modifier,
     onSurface: (SurfaceTexture?, Int, Int) -> Unit
 ) {
@@ -63,7 +63,7 @@ internal fun NativeVideoPreview(
     }
 }
 
-internal fun EightKProfile.meteringPoint(point: Offset, width: Int, height: Int): Offset {
+internal fun NativeVideoProfile.meteringPoint(point: Offset, width: Int, height: Int): Offset {
     if (width <= 0 || height <= 0) return Offset(0.5f, 0.5f)
     val sideways = sensorOrientation % 180 != 0
     val bufferWidth = if (sideways) previewSize.height else previewSize.width

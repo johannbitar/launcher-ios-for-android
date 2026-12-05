@@ -1,6 +1,5 @@
 package net.adnan120hz.camera26
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,7 +15,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -30,6 +28,14 @@ import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.sin
+
+internal val ZoomWheelHeight = 96.dp
+internal const val ZOOM_WHEEL_RADIUS_SCALE = 1.64f
+internal const val ZOOM_WHEEL_SWEEP_DEGREES = 102f
+
+internal fun zoomWheelSensitivity(heightPx: Float, min: Float, max: Float): Float =
+    (heightPx * ZOOM_WHEEL_RADIUS_SCALE *
+        Math.toRadians(ZOOM_WHEEL_SWEEP_DEGREES.toDouble()).toFloat()) / ln(max / min)
 
 internal fun zoomFraction(ratio: Float, min: Float, max: Float): Float =
     if (min > 0f && max > min) (ln(ratio.coerceIn(min, max) / min) / ln(max / min)).coerceIn(0f, 1f)
@@ -55,19 +61,13 @@ fun ArcDial(state: CameraState, modifier: Modifier = Modifier) {
         modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .height(96.dp)
+            .height(ZoomWheelHeight)
             .clip(shape)
-            .background(
-                Brush.verticalGradient(
-                    0f to Color(0x78202023),
-                    0.58f to Color(0xCB141416),
-                    1f to Color(0xEF111113)
-                )
-            )
+            .previewGlass(22.dp)
             .drawWithCache {
                 val center = Offset(size.width / 2f, size.height * 2.05f)
-                val radius = size.height * 1.64f
-                val sweep = 102f
+                val radius = size.height * ZOOM_WHEEL_RADIUS_SCALE
+                val sweep = ZOOM_WHEEL_SWEEP_DEGREES
                 fun at(angle: Float, distance: Float): Offset {
                     val radians = Math.toRadians(angle.toDouble())
                     return center + Offset(cos(radians).toFloat(), sin(radians).toFloat()) * distance

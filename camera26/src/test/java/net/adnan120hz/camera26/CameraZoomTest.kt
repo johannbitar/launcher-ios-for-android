@@ -44,6 +44,19 @@ class CameraZoomTest {
     }
 
     @Test
+    fun wheelMovesWithTheFingerAcrossTheGalaxyZoomRange() {
+        val height = 96f
+        val arcLength = height * ZOOM_WHEEL_RADIUS_SCALE *
+            Math.toRadians(ZOOM_WHEEL_SWEEP_DEGREES.toDouble()).toFloat()
+        val min = 0.57f
+        val max = 10f
+        val sensitivity = zoomWheelSensitivity(height, min, max)
+        val halfway = zoomAfterDrag(min, -arcLength / 2, sensitivity, min, max)
+        assertEquals(0.5f, zoomFraction(halfway, min, max), 0.0001f)
+        assertEquals(max, zoomAfterDrag(min, -arcLength, sensitivity, min, max), 0.0001f)
+    }
+
+    @Test
     fun invalidPointerSamplesDoNotCorruptZoom() {
         assertEquals(2f, zoomAfterDrag(2f, Float.NaN, 148f, 0.6f, 30f), 0f)
         assertEquals(2f, zoomAfterDrag(2f, 10f, 0f, 0.6f, 30f), 0f)

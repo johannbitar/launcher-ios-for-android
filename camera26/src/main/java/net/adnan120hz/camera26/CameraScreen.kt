@@ -69,6 +69,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -85,6 +86,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -99,6 +101,8 @@ import java.io.File
 import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -141,7 +145,7 @@ private fun latestMediaUri(resolver: ContentResolver): Uri? {
     }
 }
 
-/** Copy a finished time-lapse MP4 from cache into MediaStore (Movies/Camera26). */
+/** Copy a finished time-lapse MP4 from cache into MediaStore (Movies/Aperture Camera). */
 private fun saveVideoFileToMediaStore(context: Context, file: File): Uri? {
     if (file.length() == 0L) return null
     val resolver = context.contentResolver
@@ -150,7 +154,7 @@ private fun saveVideoFileToMediaStore(context: Context, file: File): Uri? {
     val values = ContentValues().apply {
         put(MediaStore.Video.Media.DISPLAY_NAME, name)
         put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-        put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Camera26")
+        put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Aperture Camera")
         put(MediaStore.Video.Media.IS_PENDING, 1)
     }
     val uri = runCatching { resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) }
@@ -179,12 +183,28 @@ fun CameraScreen() {
     val focusScale = remember { Animatable(1f) }
     var exposureAcc by remember { mutableFloatStateOf(0f) }
     var zoomAnimation by remember { mutableStateOf<Job?>(null) }
-    var takingPhoto by remember { mutableStateOf(false) }
+    val photoQueue = remember { PhotoCaptureQueue() }
+    val photoTiming = remember { PhotoTiming() }
+    var firstPreviewMs by remember { mutableStateOf<Long?>(null) }
+    val startupNanos = remember { SystemClock.elapsedRealtimeNanos() }
+    DisposableEffect(previewView, lifecycleOwner) {
+        val stream = previewView?.previewStreamState
+        val observer = androidx.lifecycle.Observer<PreviewView.StreamState> { state ->
+            if (state == PreviewView.StreamState.STREAMING && firstPreviewMs == null) {
+                firstPreviewMs = (SystemClock.elapsedRealtimeNanos() - startupNanos) / 1_000_000
+            }
+        }
+        stream?.observe(lifecycleOwner, observer)
+        onDispose { stream?.removeObserver(observer) }
+    }
+    var thumbnailJob by remember { mutableStateOf<Job?>(null) }
     var quickTakeVideoSession by remember { mutableStateOf(false) }
     var quickTakeStopping by remember { mutableStateOf(false) }
     var lastVideoUri by remember { mutableStateOf<Uri?>(null) }
+    var lastPhotoUri by remember { mutableStateOf<Uri?>(null) }
     var cameraTiming by remember { mutableStateOf<CameraTiming?>(null) }
     DisposableEffect(state.measurePerformance, context) {
+        controller.zoomTiming.enabled = state.measurePerformance
         val window = (context as? android.app.Activity)?.window
         val timing = if (state.measurePerformance && window != null) CameraTiming(window) else null
         cameraTiming = timing
@@ -194,18 +214,29 @@ fun CameraScreen() {
     }
     var captureRotation by remember { mutableStateOf(Surface.ROTATION_0) }
 
-    var eightKProfile by remember { mutableStateOf<EightKProfile?>(null) }
+    var eightKProfile by remember { mutableStateOf<NativeVideoProfile?>(null) }
+    var highSpeedProfiles by remember { mutableStateOf<Map<String, NativeVideoProfile>>(emptyMap()) }
+    var rejectedHighSpeedIds by remember { mutableStateOf(emptySet<String>()) }
     var rejectedEightKCameraIds by remember { mutableStateOf(emptySet<String>()) }
-    var eightKSessionFailure by remember { mutableStateOf<String?>(null) }
-    var eightKRecorder by remember { mutableStateOf<EightKRecorder?>(null) }
-    var eightKTexture by remember { mutableStateOf<SurfaceTexture?>(null) }
-    var eightKPreviewSize by remember { mutableStateOf(0 to 0) }
+    var nativeVideoFailure by remember { mutableStateOf<String?>(null) }
+    var nativeRecorder by remember { mutableStateOf<NativeVideoRecorder?>(null) }
+    var nativeTexture by remember { mutableStateOf<SurfaceTexture?>(null) }
+    var nativePreviewSize by remember { mutableStateOf(0 to 0) }
     var cameraVisible by remember {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
     }
-    val selectedEightKProfile = eightKProfile?.takeIf { state.isEightK && !state.facingFront }
     val cameraKey = state.facingFront to state.desiredSessionId
     var probedCameraKey by remember { mutableStateOf<Pair<Boolean, String?>?>(null) }
+    val videoProbeKey = Triple(cameraKey, rejectedEightKCameraIds, rejectedHighSpeedIds)
+    var probedVideoKey by remember { mutableStateOf<Triple<Pair<Boolean, String?>, Set<String>, Set<String>>?>(null) }
+    val videoFormatsReady = probedVideoKey == videoProbeKey
+    val needsVideoFormats = state.mode == CamMode.VIDEO || state.mode == CamMode.TIME_LAPSE
+    val selectedNativeProfile = if (videoFormatsReady && state.mode == CamMode.VIDEO) {
+        when (state.videoRes?.qualityName) {
+            EIGHT_K_QUALITY -> eightKProfile
+            else -> state.videoRes?.qualityName?.let(highSpeedProfiles::get)
+        }
+    } else null
     var firstModeEffect by remember { mutableStateOf(true) }
     val haptics = LocalHapticFeedback.current
     val modePulse = remember { Animatable(0f) }
@@ -226,7 +257,7 @@ fun CameraScreen() {
     var eisFailureNoticePending by remember { mutableStateOf(false) }
     var eisFailureNoticeText by remember { mutableStateOf("") }
     var eisGen by remember { mutableStateOf(0) }
-    val eisWanted = state.mode == CamMode.VIDEO && state.actionOn && state.eisEnabled &&
+    val eisWanted = videoFormatsReady && state.mode == CamMode.VIDEO && state.actionOn && state.eisEnabled &&
         state.caps.gyroAvailable && state.supportsSoftwareEisFormat &&
         state.desiredSessionId == null && !state.eisFailed && cameraVisible
     // A shutter tap that lands while the EIS pipeline is still spinning up
@@ -247,65 +278,100 @@ fun CameraScreen() {
         micLauncher.launch(Manifest.permission.RECORD_AUDIO)
     }
 
-    fun refreshThumb() {
-        scope.launch(Dispatchers.IO) {
-            try {
+    fun refreshThumb(preferredUri: Uri? = null) {
+        thumbnailJob?.cancel()
+        thumbnailJob = scope.launch {
+            val result = withContext(Dispatchers.IO) {
                 val resolver = context.contentResolver
-                val latest = latestMediaUri(resolver) ?: return@launch
-                state.thumbUri = latest
-                state.thumbBitmap = try {
-                    resolver.loadThumbnail(latest, Size(160, 160), null)
-                } catch (e: Throwable) {
-                    null
-                }
-            } catch (e: Throwable) { /* gallery empty */ }
+                val latest = preferredUri ?: latestMediaUri(resolver) ?: return@withContext null
+                val thumbnail = runCatching { resolver.loadThumbnail(latest, Size(160, 160), null) }.getOrNull()
+                latest to thumbnail
+            } ?: return@launch
+            state.thumbUri = result.first
+            state.thumbBitmap = result.second
         }
     }
 
     fun doCapture() {
-        if (takingPhoto || !state.sessionBound) return
-        takingPhoto = true
-        // Brief visual confirmation keeps the live viewfinder in place.
-        scope.launch {
-            captureFlash.snapTo(0.85f)
-            captureFlash.animateTo(0f, tween(200))
-        }
-        // Portrait without an OEM BOKEH extension runs the real segmentation
-        // pipeline; the ƒ slider controls its blur strength.
-        val portraitStrength = if (
-            state.mode == CamMode.PORTRAIT &&
+        if (!state.sessionBound) return
+        val portraitStrength = if (state.mode == CamMode.PORTRAIT &&
             state.appliedExtension != ExtensionMode.BOKEH
         ) state.apertureStrength else null
-        // FILTER / STYLES / PORTRAIT-lighting: a real colour grade (with the
-        // user's intensity / warmth adjustments) baked into the photo.
-        val gradeMatrix = if (
-            state.mode == CamMode.PHOTO || state.mode == CamMode.PORTRAIT
-        ) state.activeGradeMatrix() else null
-        // CONFIG (the app's own quality settings) applies to PHOTO captures.
+        val gradeMatrix = if (state.mode == CamMode.PHOTO || state.mode == CamMode.PORTRAIT) {
+            state.activeGradeMatrix()
+        } else null
         val photoConfig = if (state.mode == CamMode.PHOTO) state.photoConfig() else null
-        controller.takePhoto(
-            squareCrop = state.aspect == PhotoAspect.SQUARE,
-            gradeMatrix = gradeMatrix,
-            portraitStrength = portraitStrength,
-            photoConfig = photoConfig,
-            onSaved = {
-                takingPhoto = false
-                refreshThumb()
-            },
-            onError = { msg ->
-                takingPhoto = false
-                state.toast = msg
-            },
-            onNotice = { msg -> state.toast = msg }
-        )
+        val square = state.aspect == PhotoAspect.SQUARE
+        val balanced = state.computationalPhoto
+        val edited = balanced || square || gradeMatrix != null || portraitStrength != null ||
+            (photoConfig != null && !photoConfig.isNeutral)
+        val slot = photoQueue.enqueue(edited)
+        if (slot == null) {
+            photoTiming.rejected()
+            state.toast = "Still saving. Try again in a moment."
+            return
+        }
+        val automaticTone = state.automaticTone && state.mode == CamMode.PHOTO && !edited &&
+            !state.rawRequested && !state.ultraHdrActive && state.appliedExtension == ExtensionMode.NONE
+        val timing = PhotoTiming.Shot(when {
+            balanced -> "24 MP downsampled JPEG"
+            edited -> "Photo with edits"
+            state.rawRequested -> "RAW DNG"
+            state.fastShutterActive -> "Zero shutter lag requested"
+            state.lowLatencyPhoto -> "Low-latency JPEG"
+            state.ultraHdrActive -> "Ultra HDR"
+            state.appliedExtension != ExtensionMode.NONE -> "OEM extension ${state.appliedExtension}"
+            else -> "Native JPEG"
+        })
+        scope.launch {
+            captureFlash.snapTo(0.52f)
+            withFrameNanos { timing.feedback = SystemClock.elapsedRealtimeNanos() }
+            captureFlash.animateTo(0f, tween(115))
+        }
+        val failed: (String) -> Unit = { message ->
+            photoQueue.finish(slot)
+            photoTiming.failed()
+            state.toast = message
+        }
+        try {
+            controller.takePhoto(
+                squareCrop = square,
+                gradeMatrix = gradeMatrix,
+                portraitStrength = portraitStrength,
+                photoConfig = photoConfig,
+                balanced = balanced,
+                timing = timing,
+                onSaved = { original ->
+                    photoQueue.finish(slot)
+                    photoTiming.saved(timing)
+                    lastPhotoUri = original
+                    refreshThumb(original)
+                    if (automaticTone) controller.enqueueAutomaticTone(original) { companion ->
+                        if (state.thumbUri == original) refreshThumb(companion)
+                    }
+                },
+                onError = failed,
+                onNotice = { msg -> state.toast = msg }
+            )
+        } catch (_: Exception) {
+            failed("Could not start the photo capture.")
+        }
     }
 
     fun startRecording() {
         if (state.videoPreparing || controller.recordingActive) return
-        if (state.isEightK) {
-            val recorder = eightKRecorder
+        if (!state.sessionBound || (state.mode == CamMode.VIDEO && !videoFormatsReady)) {
+            state.toast = "The camera is getting ready."
+            if (state.quickTake) {
+                state.quickTake = false
+                quickTakeVideoSession = false
+            }
+            return
+        }
+        if (state.isNativeVideo) {
+            val recorder = nativeRecorder
             if (!state.nativeVideoReady || recorder == null) {
-                state.toast = "8K camera is getting ready"
+                state.toast = "The recording session is getting ready."
                 return
             }
             state.videoPreparing = true
@@ -322,9 +388,10 @@ fun CameraScreen() {
             state.toast = if (state.mode == CamMode.VIDEO) {
                 "This video format could not be opened. Choose another resolution or frame rate."
             } else {
-                "Switch to Video to record with this photo setting."
+                "QuickTake could not open a supported video format on this lens."
             }
             state.quickTake = false
+            quickTakeVideoSession = false
             return
         }
         try {
@@ -373,7 +440,7 @@ fun CameraScreen() {
     fun stopRecording() {
         if (!state.isRecording || state.videoPreparing) return
         state.videoPreparing = true
-        if (state.isEightK) eightKRecorder?.stopRecording() else controller.stopRecording()
+        if (state.isNativeVideo) nativeRecorder?.stopRecording() else controller.stopRecording()
     }
 
     // Action uses software stabilization only at resolutions it can record.
@@ -431,7 +498,7 @@ fun CameraScreen() {
         if (pipeline == null || !state.eisActive) {
             // Still spinning up: park the tap; the resolver effects start
             // the recording on whichever path survives (EIS or fallback).
-            if (eisWanted) pendingEisRecord = true else state.toast = "EIS belum siap"
+            if (eisWanted) pendingEisRecord = true else state.toast = "Gyro stabilization is getting ready."
             return
         }
         val (w, h) = eisRecordSize()
@@ -461,7 +528,7 @@ fun CameraScreen() {
                     // the resolver effects).
                     pendingFallbackRecord = true
                     failEisToFallback(
-                        "EIS gagal mulai di perangkat ini — memakai rekam biasa"
+                        "Gyro stabilization could not start. Using regular recording."
                     )
                 }
             }
@@ -515,7 +582,7 @@ fun CameraScreen() {
         if (!gyroOk) {
             // Honest gate: no gyroscope -> timed captures, same guide.
             state.toast =
-                "Gyroscope tidak ada — panorama memakai tangkapan interval waktu"
+                "Panorama will capture frames at timed intervals."
         }
     }
 
@@ -529,7 +596,7 @@ fun CameraScreen() {
         state.panoTooFast = false
         if (frames.size < 2) {
             frames.forEach { try { it.bmp.recycle() } catch (e: Throwable) { /* gone */ } }
-            state.toast = "Panorama terlalu pendek — geser lebih jauh"
+            state.toast = "Pan farther before ending the panorama."
             return
         }
         state.panoStitching = true
@@ -547,9 +614,9 @@ fun CameraScreen() {
                     state.panoStitching = false
                     if (uri != null) {
                         refreshThumb()
-                        state.toast = "Panorama tersimpan"
+                        state.toast = "Panorama saved."
                     } else {
-                        state.toast = "Panorama gagal disimpan"
+                        state.toast = "Could not save the panorama."
                     }
                 }
             } else {
@@ -560,9 +627,9 @@ fun CameraScreen() {
                     state.panoStitching = false
                     if (uri != null) {
                         refreshThumb()
-                        state.toast = "Jahitan panorama gagal — disimpan foto terbaik"
+                        state.toast = "Could not join the panorama. The best frame was saved."
                     } else {
-                        state.toast = "Panorama gagal disimpan"
+                        state.toast = "Could not save the panorama."
                     }
                 }
             }
@@ -577,7 +644,7 @@ fun CameraScreen() {
         state.panoProgress = 0f
         state.panoFrameCount = 0
         state.panoTooFast = false
-        state.toast = "Panorama dibatalkan"
+        state.toast = "Panorama canceled."
     }
 
     // --- Time-lapse: real interval capture -> MP4 ---------------------------
@@ -586,6 +653,10 @@ fun CameraScreen() {
     }
 
     fun startTimelapse() {
+        if (!state.sessionBound || !videoFormatsReady) {
+            state.toast = "The camera is getting ready."
+            return
+        }
         // Output size follows the chosen video resolution (the top-left pill).
         val longSide = when (state.timeLapseFormat?.qualityName) {
             "FHD" -> 1920
@@ -601,7 +672,7 @@ fun CameraScreen() {
         val file = File(context.cacheDir, "timelapse_${System.currentTimeMillis()}.mp4")
         val enc = TimelapseEncoder(file)
         if (!enc.prepare(fw, fh) || !enc.start()) {
-            state.toast = "Time-Lapse tidak dapat dimulai di perangkat ini"
+            state.toast = "Could not start time-lapse on this device."
             return
         }
         timelapseEncoder = enc
@@ -623,12 +694,12 @@ fun CameraScreen() {
                 try { file.delete() } catch (_: Throwable) { /* cache cleanup */ }
                 if (uri != null) {
                     refreshThumb()
-                    state.toast = "Time-Lapse tersimpan"
+                    state.toast = "Time-lapse saved."
                 } else {
-                    state.toast = "Time-Lapse gagal disimpan"
+                    state.toast = "Could not save the time-lapse."
                 }
             } else {
-                state.toast = "Time-Lapse gagal dibuat"
+                state.toast = "Could not create the time-lapse."
             }
         }
     }
@@ -656,16 +727,17 @@ fun CameraScreen() {
         val target = stop.coerceIn(state.dialMin, state.dialMax)
         zoomAnimation?.cancel()
         zoomAnimation = scope.launch {
-            Animatable(state.zoomRatio).animateTo(
-                target, spring(dampingRatio = 1f, stiffness = Spring.StiffnessMedium)
-            ) { state.zoomRatio = value }
+            Animatable(ln(state.zoomRatio.coerceIn(state.dialMin, state.dialMax))).animateTo(
+                ln(target), spring(dampingRatio = 1f, stiffness = Spring.StiffnessMedium)
+            ) { state.zoomRatio = exp(value).coerceIn(state.dialMin, state.dialMax) }
+            state.zoomRatio = target.coerceIn(state.dialMin, state.dialMax)
         }
     }
 
     fun applyZoom() {
         val ratio = state.zoomRatio
         when {
-            state.isEightK -> eightKRecorder?.setZoom(ratio / state.currentSessionRatio)
+            state.isNativeVideo -> nativeRecorder?.setZoom(ratio / state.currentSessionRatio)
             state.eisActive -> eisPipeline?.setZoom(ratio)
             state.sessionBound -> controller.applyZoomRatio(
                 (ratio / state.currentSessionRatio).coerceIn(state.sessionMinZoom, state.sessionMaxZoom)
@@ -674,23 +746,20 @@ fun CameraScreen() {
     }
 
     LaunchedEffect(controller) {
-        var lastFrame = 0L
         snapshotFlow { state.zoomRatio }.conflate().collect {
-            // Sample camera zoom once per display frame, up to 60 times per second.
-            // The wheel itself draws directly from the pointer position.
-            var frame = withFrameNanos { it }
-            while (frame - lastFrame < 16_000_000L) frame = withFrameNanos { it }
-            lastFrame = frame
-            applyZoom()
+            // Submit the latest target on the next display frame. CameraX coalesces
+            // subsequent targets while its current request is still in flight.
+            withFrameNanos { applyZoom() }
         }
     }
 
     fun selectMode(m: CamMode) {
         if (state.isRecording || state.videoPreparing || state.timelapseRunning ||
-            state.panoSweeping || takingPhoto || m == state.mode
+            state.panoSweeping || photoQueue.busy || m == state.mode
         ) return
         // Unavailable modes render dimmed in the carousel; selecting is a no-op.
         if (!state.modeAvailable(m)) return
+        state.sessionBound = false
         state.mode = m
         state.sheet = SheetKind.NONE
         state.dialVisible = false
@@ -747,7 +816,7 @@ fun CameraScreen() {
         },
         onShutterHoldStart = {
             if (state.mode == CamMode.PHOTO && state.sessionBound && !state.isRecording &&
-                !state.videoPreparing && !takingPhoto && state.countdown == null
+                !state.videoPreparing && (controller.videoReady || !photoQueue.busy) && state.countdown == null
             ) {
                 state.quickTake = true
                 state.quickTakeLocked = false
@@ -766,7 +835,7 @@ fun CameraScreen() {
             }
         },
         onFlip = {
-            if (!state.isRecording && !state.videoPreparing && !takingPhoto) {
+            if (!state.isRecording && !state.videoPreparing && !photoQueue.busy) {
                 if (state.panoSweeping) cancelPano()
                 if (state.timelapseRunning) stopTimelapse()
                 state.facingFront = !state.facingFront
@@ -787,23 +856,29 @@ fun CameraScreen() {
         onZoomDial = ::updateZoom,
         onDialShow = { state.dialVisible = true },
         onFlash = { f ->
-            state.flash = f
-            controller.setFlashMode(f)
-            state.persistAll()
+            if (!photoQueue.busy) {
+                state.flash = f
+                controller.setFlashMode(f)
+                state.persistAll()
+            }
         },
         onToggleTorch = {
             state.videoTorch = !state.videoTorch
             controller.setTorch(state.videoTorch)
-            eightKRecorder?.setTorch(state.videoTorch)
+            nativeRecorder?.setTorch(state.videoTorch)
         },
         onTimer = { sec -> state.timerSec = sec },
         onAspect = { a ->
-            state.aspect = a
-            state.persistAll()
+            if (!photoQueue.busy) {
+                state.aspect = a
+                state.persistAll()
+            }
         },
         onExposure = { i -> setExposureIndex(i) },
         onVideoRes = { option ->
-            if (!state.isRecording && !state.videoPreparing && !state.timelapseRunning) {
+            if (videoFormatsReady && option in state.videoResOptions &&
+                !state.isRecording && !state.videoPreparing && !state.timelapseRunning
+            ) {
                 if (state.mode == CamMode.TIME_LAPSE) {
                     state.timeLapseQuality = option.qualityName
                 } else {
@@ -812,6 +887,12 @@ fun CameraScreen() {
                         state.savedQualityName = option.qualityName
                     }
                 }
+                state.persistAll()
+            }
+        },
+        onToggleVideoDetail = {
+            if (!state.isRecording && !state.videoPreparing && state.videoRes?.detailBitrate != null) {
+                state.detailVideo = !state.detailVideo
                 state.persistAll()
             }
         },
@@ -826,7 +907,7 @@ fun CameraScreen() {
             state.persistAll()
         },
         onToggleNight = {
-            if (state.mode == CamMode.PHOTO && state.nightExtAvailable && !takingPhoto && !state.isRecording) {
+            if (state.mode == CamMode.PHOTO && state.nightExtAvailable && !photoQueue.busy && !state.isRecording) {
                 state.nightOn = !state.nightOn
                 if (state.nightOn) {
                     state.hdrOn = false
@@ -837,7 +918,7 @@ fun CameraScreen() {
             }
         },
         onToggleHdr = {
-            if (!takingPhoto && !state.isRecording) {
+            if (!photoQueue.busy && !state.isRecording) {
                 state.hdrOn = !state.hdrOn
                 if (state.hdrOn) {
                     state.nightOn = false
@@ -848,7 +929,7 @@ fun CameraScreen() {
             }
         },
         onToggleAutoEnhance = {
-            if (state.mode == CamMode.PHOTO && state.autoExtAvailable && !takingPhoto && !state.isRecording) {
+            if (state.mode == CamMode.PHOTO && state.autoExtAvailable && !photoQueue.busy && !state.isRecording) {
                 state.autoEnhance = !state.autoEnhance
                 if (state.autoEnhance) {
                     state.nightOn = false
@@ -858,19 +939,38 @@ fun CameraScreen() {
                 state.persistAll()
             }
         },
+        onPhotoResolution = { megapixels ->
+            if (state.mode == CamMode.PHOTO && !photoQueue.busy && !state.isRecording && !state.videoPreparing &&
+                (megapixels == 12 || state.photoFormats.sizeFor(megapixels) != null)
+            ) {
+                state.photoResolution = megapixels
+                state.maxPhotoDetail = false
+                if (megapixels != 12) {
+                    state.aspect = PhotoAspect.RATIO_4_3
+                    state.rawRequested = false
+                    state.hdrOn = false
+                    state.nightOn = false
+                    state.autoEnhance = false
+                }
+                state.persistAll()
+                state.sheet = SheetKind.NONE
+            }
+        },
         onToggleRaw = {
-            if (!takingPhoto && !state.isRecording && !state.videoPreparing && state.rawAvailable &&
+            if (!photoQueue.busy && !state.isRecording && !state.videoPreparing && state.rawAvailable &&
                 state.uneditedPhoto && state.mode == CamMode.PHOTO) {
                 state.rawRequested = !state.rawRequested
+                if (state.rawRequested) state.photoResolution = 12
             }
         },
         onToggleMaxDetail = {
-            if (!takingPhoto && !state.isRecording) {
+            if (!photoQueue.busy && !state.isRecording) {
                 if (!state.maxPhotoDetail && !state.uneditedPhoto) {
                     state.toast = "Max Detail is available for unedited 4:3 or 16:9 photos"
                 } else {
                     state.maxPhotoDetail = !state.maxPhotoDetail
                     if (state.maxPhotoDetail) {
+                        state.photoResolution = 12
                         state.hdrOn = false
                         state.nightOn = false
                         state.autoEnhance = false
@@ -881,17 +981,47 @@ fun CameraScreen() {
         },
         onCopyCameraReport = {
             val formats = state.videoResOptions.toList()
-            val status = listOfNotNull(state.eightKStatus, eightKSessionFailure).joinToString("\n")
-            val cameraId = state.videoCameraId
+            val status = state.eightKStatus
+            val nativeFailure = nativeVideoFailure
+            val cameraId = nativeRecorder?.profile?.cameraId ?: controller.boundCameraId ?: state.videoCameraId
+            val info = controller.cameraInfo(state.facingFront, state.desiredSessionId)
+            val canProbeAlternateMain = !state.facingFront && state.desiredSessionId == null
+            val rejectedEightK = rejectedEightKCameraIds
+            val rejectedHighSpeed = rejectedHighSpeedIds
+            val firstPreview = firstPreviewMs
+            val zoomTimings = controller.zoomTiming.report()
+            val photoFormats = state.photoFormats
             val clip = lastVideoUri
             val timing = cameraTiming
+            val photoTimings = photoTiming.report()
+            val lastPhoto = lastPhotoUri
+            val fastShutterAvailable = state.fastShutterAvailable
             scope.launch {
                 val report = withContext(Dispatchers.IO) {
-                    val capabilities = cameraReport(context, cameraId, formats, status, clip)
-                    if (timing == null) capabilities else capabilities + "\n" + timing.report()
+                    val freshFormats = if (formats.isEmpty() && info != null) {
+                        runCatching { readVideoFormats(context, info, canProbeAlternateMain, rejectedEightK, rejectedHighSpeed) }
+                            .getOrNull()
+                    } else null
+                    buildString {
+                        appendLine(cameraReport(context, cameraId, freshFormats?.options ?: formats,
+                            listOfNotNull(freshFormats?.eightKStatus ?: status, nativeFailure).joinToString("\n"), clip))
+                        appendLine()
+                        appendLine("CameraX reports zero-shutter-lag: $fastShutterAvailable")
+                        appendLine("Public JPEG everyday size: ${photoFormats.everyday ?: "none reported"}")
+                        appendLine("Native 24 MP: ${photoFormats.native24 ?: "unavailable"}; 24 MP downsample source: ${photoFormats.balancedSource ?: "unavailable"}")
+                        appendLine("Native 50 MP: ${photoFormats.native50 ?: "unavailable"}")
+                        appendLine("Camera2 maximum sensor-mode JPEG: ${photoFormats.maximumSensorJpeg.joinToString().ifEmpty { "none reported" }}")
+                        firstPreview?.let { appendLine("Camera screen to CameraX preview streaming notification: $it ms") }
+                        appendLine(photoTimings)
+                        zoomTimings?.let { appendLine(it) }
+                        lastPhoto?.let { uri ->
+                            inspectSavedPhoto(context, uri)?.let { appendLine("Last original photo: $it") }
+                        }
+                        timing?.let { appendLine(it.report()) }
+                    }.trimEnd()
                 }
                 val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-                clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Camera26 camera report", report))
+                clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Aperture Camera report", report))
             }
         },
         onThumbnailTap = {
@@ -908,16 +1038,20 @@ fun CameraScreen() {
     )
 
     // ------------------------------------------------------------ init
+    var extensionsReady by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         state.micGranted = ContextCompat.checkSelfPermission(
             context, Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
         try {
             val provider = controller.initProvider()
-            val backId = controller.cameraInfo(false, null)?.camera2Id()
-            state.caps = withContext(Dispatchers.Default) { computeCaps(context, backId) }
-            controller.initExtensions(provider)
             state.capsReady = true
+            val backId = controller.cameraInfo(false, null)?.camera2Id()
+            launch { state.caps = withContext(Dispatchers.Default) { computeCaps(context, backId) } }
+            launch {
+                controller.initExtensions(provider)
+                extensionsReady = true
+            }
             refreshThumb()
         } catch (error: Exception) {
             if (error is kotlinx.coroutines.CancellationException) throw error
@@ -925,33 +1059,51 @@ fun CameraScreen() {
         }
     }
 
-    LaunchedEffect(cameraKey, state.capsReady, rejectedEightKCameraIds) {
+    LaunchedEffect(cameraKey, state.capsReady) {
         if (!state.capsReady) return@LaunchedEffect
         val (front, cameraId) = cameraKey
         val camera = controller.cameraInfo(front, cameraId)
-        val rejected = rejectedEightKCameraIds
-        val formats = withContext(Dispatchers.Default) {
-            camera?.let {
-                runCatching { readVideoFormats(context, it, cameraId == null, rejected) }.getOrNull()
-            }
-        }
-        val options = formats?.options.orEmpty()
-        eightKProfile = formats?.eightK
-        state.videoCameraId = camera?.let { runCatching { it.camera2Id() }.getOrNull() }
-        state.eightKStatus = formats?.eightKStatus ?: "The camera could not report its 8K capabilities."
-        state.videoResOptions = options
-        val preferred = if (!front && cameraId == null) state.savedQualityName else state.videoRes?.qualityName
-        state.selectVideoFormat(
-            options.firstOrNull { it.qualityName == preferred }
-                ?: options.firstOrNull { it.qualityName != EIGHT_K_QUALITY }
-        )
+        val actualId = camera?.let { runCatching { it.camera2Id() }.getOrNull() }
+        state.videoCameraId = actualId
+        state.photoFormats = withContext(Dispatchers.IO) { readPhotoFormats(context, actualId) }
         state.rawAvailable = controller.supportsRaw(camera)
+        state.fastShutterAvailable = controller.supportsFastShutter(camera)
         if (!state.rawAvailable) state.rawRequested = false
+        probedCameraKey = cameraKey
+    }
+
+    LaunchedEffect(cameraKey, extensionsReady) {
+        val (front, cameraId) = cameraKey
         state.nightExtAvailable = controller.extensionAvailable(front, cameraId, ExtensionMode.NIGHT)
         state.hdrExtAvailable = controller.extensionAvailable(front, cameraId, ExtensionMode.HDR)
         state.autoExtAvailable = controller.extensionAvailable(front, cameraId, ExtensionMode.AUTO)
         state.bokehExtAvailable = controller.extensionAvailable(front, cameraId, ExtensionMode.BOKEH)
-        probedCameraKey = cameraKey
+    }
+
+    LaunchedEffect(needsVideoFormats, videoProbeKey, probedCameraKey) {
+        if (!needsVideoFormats || probedCameraKey != cameraKey || videoFormatsReady) return@LaunchedEffect
+        val (front, cameraId) = cameraKey
+        val camera = controller.cameraInfo(front, cameraId)
+        val rejected = rejectedEightKCameraIds
+        val rejectedHighSpeed = rejectedHighSpeedIds
+        val preferred = if (!front && cameraId == null) state.savedQualityName else state.videoRes?.qualityName
+        state.videoResOptions = emptyList()
+        state.eightKStatus = "Checking 8K support…"
+        val formats = withContext(Dispatchers.IO) {
+            camera?.let {
+                runCatching { readVideoFormats(context, it, cameraId == null, rejected, rejectedHighSpeed) }.getOrNull()
+            }
+        }
+        val options = formats?.options.orEmpty()
+        eightKProfile = formats?.eightK
+        highSpeedProfiles = formats?.highSpeed.orEmpty()
+        state.eightKStatus = formats?.eightKStatus ?: "The camera could not report its 8K capabilities."
+        state.videoResOptions = options
+        state.selectVideoFormat(
+            options.firstOrNull { it.qualityName == preferred }
+                ?: options.firstOrNull { !isNativeVideoQuality(it.qualityName) }
+        )
+        probedVideoKey = videoProbeKey
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -988,16 +1140,16 @@ fun CameraScreen() {
         }
     }
 
-    LaunchedEffect(selectedEightKProfile, eightKTexture, eightKRecorder, cameraVisible, state.eisActive, eisReleasing) {
-        val profile = selectedEightKProfile
-        val texture = eightKTexture
-        val current = eightKRecorder
+    LaunchedEffect(selectedNativeProfile, nativeTexture, nativeRecorder, cameraVisible, state.eisActive, eisReleasing) {
+        val profile = selectedNativeProfile
+        val texture = nativeTexture
+        val current = nativeRecorder
         if (current != null) {
             if (current.profile != profile || current.texture !== texture || !cameraVisible) {
                 state.nativeVideoReady = false
                 state.sessionBound = false
                 current.close {
-                    if (eightKRecorder === current) eightKRecorder = null
+                    if (nativeRecorder === current) nativeRecorder = null
                 }
             }
             return@LaunchedEffect
@@ -1012,7 +1164,7 @@ fun CameraScreen() {
         state.sessionMinZoom = 1f
         state.sessionMaxZoom = profile.maxZoom
         updateZoom(state.zoomRatio)
-        val recorder = EightKRecorder(
+        val recorder = NativeVideoRecorder(
             context, profile, texture,
             onReady = {
                 state.nativeVideoReady = it
@@ -1031,58 +1183,59 @@ fun CameraScreen() {
                     lastVideoUri = uri
                     refreshThumb()
                 }
-                else state.toast = "Could not save an 8K clip. Try a longer clip or switch to 4K."
+                else state.toast = "Could not save the clip. Try a longer recording or another format."
             },
             onUnavailable = { reason ->
-                eightKSessionFailure = "Camera ${profile.cameraId}: $reason"
-                if (cameraVisible) rejectedEightKCameraIds = rejectedEightKCameraIds + profile.cameraId
+                nativeVideoFailure = "Camera ${profile.cameraId}: $reason"
+                if (cameraVisible) {
+                    if (profile.highSpeedPreviewRate != null) {
+                        rejectedHighSpeedIds = rejectedHighSpeedIds + highSpeedRejection(profile.cameraId, highSpeedQuality(profile.size, profile.fps))
+                    } else {
+                        rejectedEightKCameraIds = rejectedEightKCameraIds + profile.cameraId
+                    }
+                }
                 state.nativeVideoReady = false
                 state.videoPreparing = false
                 state.isRecording = false
-                state.toast = "The phone rejected the 8K camera session. Choose an available format."
+                state.toast = "The phone rejected this recording session. Choose another format."
             }
         )
-        eightKRecorder = recorder
+        nativeRecorder = recorder
         recorder.setZoom(state.zoomRatio / state.currentSessionRatio)
         recorder.setExposure(state.exposureIndex)
         recorder.setTorch(state.videoTorch)
         recorder.open()
     }
 
-    // Update check: GitHub releases vs the installed version, async and
-    // 24h-cached; the result only ever surfaces inside Settings.
-    LaunchedEffect(Unit) {
-        val found = withContext(Dispatchers.IO) {
-            val vn = try {
-                context.packageManager.getPackageInfo(context.packageName, 0).versionName
-            } catch (e: Throwable) {
-                null
-            } ?: "2.0.0"
-            UpdateChecker.check(context, vn)
-        }
-        if (found != null) {
-            state.updateTag = found.tag
-            state.updateUrl = found.url
-        }
-    }
-
     // ------------------------------------------------------------ bind
     val useRaw = state.mode == CamMode.PHOTO && state.rawRequested && state.rawAvailable && state.uneditedPhoto
-    val extMode = if (useRaw) ExtensionMode.NONE else state.extensionMode
+    val requestedPhotoSize = if (state.mode == CamMode.PHOTO && state.photoResolution != 12 &&
+        state.uneditedPhoto && state.aspect == PhotoAspect.RATIO_4_3 && !useRaw && !quickTakeVideoSession
+    ) state.photoFormats.sizeFor(state.photoResolution) else null
+    val extMode = if (useRaw || requestedPhotoSize != null) ExtensionMode.NONE else state.extensionMode
     val quality = state.videoRes?.qualityName?.takeIf { state.mode == CamMode.VIDEO }
     val requestedFps = if (state.mode == CamMode.VIDEO) state.fps else 30
+    val videoBitrate = state.videoRes?.detailBitrate?.takeIf {
+        state.detailVideo && state.mode == CamMode.VIDEO && !state.eisActive && !state.isNativeVideo
+    }
     val preferUltraHdr = state.mode == CamMode.PHOTO && state.uneditedPhoto
+    val requestFastShutter = state.fastShutter && state.mode == CamMode.PHOTO &&
+        state.uneditedPhoto && !useRaw && !state.useMaxPhotoDetail &&
+        !quickTakeVideoSession && extMode == ExtensionMode.NONE && requestedPhotoSize == null
+    val requestZsl = requestFastShutter && state.fastShutterAvailable && state.flash == FlashSetting.OFF
     val bindKey = listOf(
         cameraKey, state.mode, quickTakeVideoSession, extMode, state.aspect, state.useMaxPhotoDetail,
-        preferUltraHdr, useRaw, quality, requestedFps, state.eisActive, state.eisFailed
+        preferUltraHdr, useRaw, requestFastShutter, requestZsl, requestedPhotoSize, quality, requestedFps, videoBitrate, state.eisActive, state.eisFailed
     )
-    LaunchedEffect(bindKey, previewView, probedCameraKey, eightKRecorder, selectedEightKProfile, eisReleasing) {
+    LaunchedEffect(bindKey, previewView, probedCameraKey, videoFormatsReady, nativeRecorder, selectedNativeProfile, eisReleasing) {
         val pv = previewView ?: return@LaunchedEffect
-        if (probedCameraKey != cameraKey || state.eisActive || eisReleasing ||
-            selectedEightKProfile != null || eightKRecorder != null
+        if (probedCameraKey != cameraKey || (needsVideoFormats && !videoFormatsReady) ||
+            state.eisActive || eisReleasing ||
+            selectedNativeProfile != null || nativeRecorder != null
         ) return@LaunchedEffect
         if (controller.recordingActive) return@LaunchedEffect
         state.sessionBound = false
+        state.computationalPhoto = false
         val ok = controller.bind(
             lifecycleOwner, pv.surfaceProvider, state.facingFront, state.desiredSessionId,
             if (quickTakeVideoSession) ExtensionMode.NONE else extMode,
@@ -1092,10 +1245,22 @@ fun CameraScreen() {
             qualityOf(quality ?: "FHD"),
             if (quickTakeVideoSession) DynamicRange.SDR else state.videoRes?.dynamicRange ?: DynamicRange.SDR,
             if (quickTakeVideoSession) 0 else requestedFps,
-            useRaw && !quickTakeVideoSession
+            raw = useRaw && !quickTakeVideoSession,
+            quickTakeOnly = quickTakeVideoSession,
+            videoBitrate = videoBitrate,
+            requestFastShutter = requestFastShutter,
+            requestZsl = requestZsl,
+            everydayPhotoSize = state.photoFormats.everyday.takeIf { state.mode == CamMode.PHOTO },
+            photoSize = requestedPhotoSize
         )
         state.sessionBound = ok
         if (!ok) {
+            if (requestedPhotoSize != null) {
+                state.photoResolution = 12
+                state.persistAll()
+                state.toast = "The camera rejected the selected photo size. Using everyday capture."
+                return@LaunchedEffect
+            }
             if (useRaw && !quickTakeVideoSession) {
                 state.rawRequested = false
                 state.toast = "DNG could not open on this lens. Returning to standard photo."
@@ -1115,8 +1280,13 @@ fun CameraScreen() {
             state.currentSessionRatio = 1f
         }
         state.bindError = null
+        state.boundPhotoSize = controller.photoCaptureSize()
         state.appliedExtension = controller.activeExtensionMode
         state.ultraHdrActive = controller.ultraHdrPhotoEnabled
+        state.fastShutterActive = controller.fastShutterActive
+        state.lowLatencyPhoto = controller.lowLatencyPhoto
+        state.computationalPhoto = requestedPhotoSize != null && state.photoResolution == 24 &&
+            state.photoFormats.native24 == null
         state.hardwareVideoStabilization = controller.videoStabilizationEnabled
         if (!quickTakeVideoSession && extMode != ExtensionMode.NONE && extMode != state.appliedExtension) {
             state.toast = "The selected photo mode is unavailable on this lens. Using standard capture."
@@ -1150,11 +1320,11 @@ fun CameraScreen() {
     // pipeline owns the camera. Any pipeline failure latches eisFailed and
     // the normal CameraX path (hardware stabilization / plain recording)
     // takes over again — never a dead viewfinder.
-    LaunchedEffect(eisWanted, state.facingFront, eisSurface, eisSurfaceSize, eisReleasing, eightKRecorder) {
+    LaunchedEffect(eisWanted, state.facingFront, eisSurface, eisSurfaceSize, eisReleasing, nativeRecorder) {
         if (eisWanted) {
             val surface = eisSurface ?: return@LaunchedEffect
             val (sw, sh) = eisSurfaceSize
-            if (sw <= 0 || sh <= 0 || eisReleasing || eightKRecorder != null) return@LaunchedEffect
+            if (sw <= 0 || sh <= 0 || eisReleasing || nativeRecorder != null) return@LaunchedEffect
             if (state.eisActive && eisFacing == state.facingFront && eisPipeline != null) {
                 eisPipeline?.updatePreviewSize(sw, sh)
                 return@LaunchedEffect
@@ -1163,7 +1333,7 @@ fun CameraScreen() {
             // one is only created once the camera is really free (the
             // generation token drops stale completions when the user
             // flips or toggles mid-teardown). Nothing on this path waits
-            // on the main thread, and the "Menyiapkan EIS…" bridge (see
+            // on the main thread, and the "Preparing stabilization…" bridge (see
             // the preview overlay) covers the spin-up instead of a frozen
             // dark finder.
             eisGen += 1
@@ -1200,7 +1370,7 @@ fun CameraScreen() {
                         // eisFailed only once the camera is free, and let
                         // the notice wait for the fallback image.
                         failEisToFallback(
-                            "Stabilisasi software tidak berjalan di perangkat ini — rekam biasa"
+                            "Software stabilization could not start. Using regular recording."
                         )
                     }
 
@@ -1211,7 +1381,7 @@ fun CameraScreen() {
 
                     override fun onRecordingFailed() {
                         state.isRecording = false
-                        state.toast = "Rekaman EIS gagal disimpan"
+                        state.toast = "Could not save the stabilized recording."
                     }
                 }
                 pipeline.start(surface, sw, sh, state.facingFront)
@@ -1278,7 +1448,7 @@ fun CameraScreen() {
             // Async teardown (fix11): dispose must never park the main
             // thread on the pipeline's stop latch.
             tearDownEisPipeline()
-            eightKRecorder?.close()
+            nativeRecorder?.close()
             controller.release()
             pano.stop()
         }
@@ -1328,7 +1498,7 @@ fun CameraScreen() {
 
     LaunchedEffect(state.exposureIndex) {
         controller.setExposure(state.exposureIndex)
-        eightKRecorder?.setExposure(state.exposureIndex)
+        nativeRecorder?.setExposure(state.exposureIndex)
     }
 
     // Time-lapse frame pump: one still per interval into the encoder.
@@ -1398,7 +1568,9 @@ fun CameraScreen() {
 
     LaunchedEffect(state.dialVisible) {
         if (state.dialVisible) {
-            snapshotFlow { state.zoomDialDragging to state.zoomRatio }.collectLatest { (dragging, _) ->
+            snapshotFlow {
+                (state.zoomDialDragging || state.pinchActive) to state.zoomRatio
+            }.collectLatest { (dragging, _) ->
                 if (!dragging) {
                     delay(1700)
                     state.dialVisible = false
@@ -1438,9 +1610,9 @@ fun CameraScreen() {
         state.focusLocked = lock
         state.focusNonce += 1
         exposureAcc = 0f
-        if (state.isEightK) {
-            eightKRecorder?.let { recorder ->
-                val (width, height) = eightKPreviewSize
+        if (state.isNativeVideo) {
+            nativeRecorder?.let { recorder ->
+                val (width, height) = nativePreviewSize
                 val point = recorder.profile.meteringPoint(off, width, height)
                 recorder.focus(point.x, point.y, lock)
             }
@@ -1481,25 +1653,41 @@ fun CameraScreen() {
     val navBottomDp = with(screenDensity) {
         WindowInsets.navigationBars.getBottom(screenDensity).toDp().value
     }
+    val view = LocalView.current
+    val interactiveZoom = state.pinchActive || state.zoomDialDragging || state.quickTake
+    DisposableEffect(view, interactiveZoom) {
+        if (Build.VERSION.SDK_INT >= 35 && interactiveZoom) {
+            view.setRequestedFrameRate(android.view.View.REQUESTED_FRAME_RATE_CATEGORY_HIGH)
+        }
+        onDispose {
+            if (Build.VERSION.SDK_INT >= 35 && interactiveZoom) {
+                view.setRequestedFrameRate(android.view.View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT)
+            }
+        }
+    }
+    val pinchZoom by rememberUpdatedState(::updateZoom)
     BoxWithConstraints(
         Modifier.fillMaxSize().background(Color.Black).pointerInput(state) {
             awaitEachGesture {
                 awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                do {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                    state.pinchActive = event.changes.count { it.pressed || it.previousPressed } > 1
-                    if (event.changes.count { it.pressed && it.previousPressed } >= 2 &&
-                        state.sheet == SheetKind.NONE && !state.settingsOpen
-                    ) {
-                        val factor = event.calculateZoom()
-                        if (factor.isFinite() && factor != 1f) {
-                            if (!state.quickTake) state.dialVisible = true
-                            updateZoom(state.zoomRatio * factor)
-                            event.changes.filter { it.pressed && it.previousPressed }.forEach { it.consume() }
+                try {
+                    do {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        state.pinchActive = event.changes.count { it.pressed || it.previousPressed } > 1
+                        if (event.changes.count { it.pressed && it.previousPressed } >= 2 &&
+                            state.sheet == SheetKind.NONE && !state.settingsOpen
+                        ) {
+                            val factor = event.calculateZoom()
+                            if (factor.isFinite() && factor != 1f) {
+                                if (!state.quickTake) state.dialVisible = true
+                                pinchZoom(state.zoomRatio * factor)
+                                event.changes.filter { it.pressed && it.previousPressed }.forEach { it.consume() }
+                            }
                         }
-                    }
-                } while (event.changes.any { it.pressed })
-                state.pinchActive = false
+                    } while (event.changes.any { it.pressed })
+                } finally {
+                    state.pinchActive = false
+                }
             }
         }
     ) {
@@ -1573,10 +1761,10 @@ fun CameraScreen() {
                     modifier = Modifier.fillMaxSize()
                 )
             }
-            if (selectedEightKProfile != null) {
-                NativeVideoPreview(selectedEightKProfile, Modifier.fillMaxSize()) { surface, width, height ->
-                    eightKTexture = surface
-                    eightKPreviewSize = width to height
+            if (selectedNativeProfile != null) {
+                NativeVideoPreview(selectedNativeProfile, Modifier.fillMaxSize()) { surface, width, height ->
+                    nativeTexture = surface
+                    nativePreviewSize = width to height
                 }
             } else if (!state.eisPreviewLive) {
                 key(useTexturePreview) {
@@ -1593,7 +1781,7 @@ fun CameraScreen() {
                     )
                 }
             }
-            if (selectedEightKProfile != null && !state.nativeVideoReady && !state.isRecording) {
+            if (selectedNativeProfile != null && !state.nativeVideoReady && !state.isRecording) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = CameraAccent, modifier = Modifier.size(28.dp))
                 }
@@ -1627,7 +1815,7 @@ fun CameraScreen() {
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            "Menyiapkan EIS…", color = Color.White,
+                            "Preparing stabilization…", color = Color.White,
                             fontSize = 13.sp
                         )
                     }
@@ -1779,7 +1967,7 @@ fun CameraScreen() {
                 )
                 Spacer(Modifier.width(7.dp))
                 Text(
-                    "TIME-LAPSE · ${state.timelapseFrames} frame",
+                    "Time-lapse · ${state.timelapseFrames} ${if (state.timelapseFrames == 1) "frame" else "frames"}",
                     color = Color.White,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium
@@ -1789,8 +1977,9 @@ fun CameraScreen() {
 
         val glassFrame = rememberPreviewGlass(
             previewView, state.liveGlass && cameraVisible && state.sessionBound && !state.isRecording &&
-                !state.videoPreparing && !state.isEightK && !eisWanted && !state.settingsOpen &&
-                !state.panoSweeping && !state.timelapseRunning
+                !state.videoPreparing && !state.isNativeVideo && !eisWanted && !state.settingsOpen &&
+                !state.panoSweeping && !state.timelapseRunning,
+            zooming = state.pinchActive || state.zoomDialDragging || state.quickTake || photoQueue.busy
         )
         androidx.compose.runtime.CompositionLocalProvider(LocalPreviewGlass provides glassFrame) {
             Controls26(state, actions)
@@ -1798,11 +1987,9 @@ fun CameraScreen() {
 
         // In-app Settings & Info (credits / license / developer).
         if (state.settingsOpen) {
-            CameraSettingsScreen(state, onBack = { state.settingsOpen = false })
-        }
-
-        if (state.onboardingVisible) {
-            OnboardingScreen(onStart = { state.onboardingVisible = false })
+            CameraSettingsScreen(
+                state, onBack = { state.settingsOpen = false }, onCopyReport = actions.onCopyCameraReport
+            )
         }
 
         // Countdown.

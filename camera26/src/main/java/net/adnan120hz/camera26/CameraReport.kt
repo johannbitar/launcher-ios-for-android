@@ -24,7 +24,9 @@ internal fun cameraReport(
     eightKStatus: String,
     clip: Uri?
 ): String = buildString {
-    appendLine("Camera26 public camera capability report")
+    appendLine("Aperture Camera public camera capability report")
+    val installed = context.packageManager.getPackageInfo(context.packageName, 0)
+    appendLine("App ${installed.versionName} (build ${installed.longVersionCode})")
     appendLine("${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} · ${Build.DISPLAY}")
     appendLine("Selected camera: ${activeId ?: "unknown"}")
     appendLine(eightKStatus)
@@ -72,6 +74,8 @@ internal fun cameraReport(
             val zoom = if (Build.VERSION.SDK_INT >= 30) c[Keys.CONTROL_ZOOM_RATIO_RANGE] else null
             appendLine("  Zoom range: ${zoom ?: c[Keys.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM]}")
             appendLine("  RAW: ${Keys.REQUEST_AVAILABLE_CAPABILITIES_RAW in abilities} · Manual sensor: ${Keys.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR in abilities}")
+            appendLine("  Reprocessing: YUV ${Keys.REQUEST_AVAILABLE_CAPABILITIES_YUV_REPROCESSING in abilities}, private ${Keys.REQUEST_AVAILABLE_CAPABILITIES_PRIVATE_REPROCESSING in abilities}")
+            appendLine("  Maximum sensor mode capability: ${Build.VERSION.SDK_INT >= 31 && Keys.REQUEST_AVAILABLE_CAPABILITIES_ULTRA_HIGH_RESOLUTION_SENSOR in abilities}")
             appendLine("  OIS modes: ${c[Keys.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION]?.joinToString()}")
             appendLine("  Video stabilization modes: ${c[Keys.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES]?.joinToString()}")
             if (Build.VERSION.SDK_INT >= 31 && id in publicIds) {
@@ -99,7 +103,13 @@ internal fun cameraReport(
 }
 
 private fun StringBuilder.appendStreams(label: String, map: StreamConfigurationMap) {
-    appendLine("  $label JPEG: ${map.getOutputSizes(ImageFormat.JPEG)?.joinToString()}")
+    val jpeg = map.getOutputSizes(ImageFormat.JPEG).orEmpty()
+    appendLine("  $label JPEG: ${jpeg.joinToString().ifEmpty { "none reported" }}")
+    val largestJpeg = jpeg.maxByOrNull { it.width.toLong() * it.height }
+    if (largestJpeg != null) {
+        val stall = runCatching { map.getOutputStallDuration(ImageFormat.JPEG, largestJpeg) }.getOrNull()
+        if (stall != null) appendLine("  $label JPEG $largestJpeg declared stall: ${stall / 1_000_000} ms")
+    }
     appendLine("  $label high-resolution JPEG: ${map.getHighResolutionOutputSizes(ImageFormat.JPEG)?.joinToString()}")
     appendLine("  $label RAW sensor: ${map.getOutputSizes(ImageFormat.RAW_SENSOR)?.joinToString()}")
     appendLine("  $label preview: ${map.getOutputSizes(SurfaceTexture::class.java)?.joinToString()}")
@@ -122,31 +132,52 @@ private fun inspectClip(context: Context, uri: Uri): String {
     return try {
         extractor.setDataSource(context, uri, null)
         buildString {
+            var audioDuration: Long? = null
+            var videoDuration: Long? = null
             for (i in 0 until extractor.trackCount) {
                 val format = extractor.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
-                val duration = if (format.containsKey(MediaFormat.KEY_DURATION)) {
-                    String.format(Locale.US, "%.2f s", format.getLong(MediaFormat.KEY_DURATION) / 1e6)
-                } else "unknown duration"
-                appendLine("  Track $i: $mime, $duration")
+                val duration = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else null
+                val durationLabel = duration?.let { String.format(Locale.US, "%.2f s", it / 1e6) } ?: "unknown duration"
+                appendLine("  Track $i: $mime, $durationLabel")
+                if (mime.startsWith("audio/")) {
+                    audioDuration = duration
+                    for (key in listOf(MediaFormat.KEY_SAMPLE_RATE, MediaFormat.KEY_CHANNEL_COUNT, MediaFormat.KEY_BIT_RATE)) {
+                        if (format.containsKey(key)) appendLine("  $key: ${format.getNumber(key)}")
+                    }
+                }
                 if (!mime.startsWith("video/")) continue
+                videoDuration = duration
                 appendLine("  Dimensions: ${format.getInteger(MediaFormat.KEY_WIDTH)} × ${format.getInteger(MediaFormat.KEY_HEIGHT)}")
                 for (key in listOf(MediaFormat.KEY_FRAME_RATE, MediaFormat.KEY_BIT_RATE,
-                    MediaFormat.KEY_COLOR_STANDARD, MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.KEY_COLOR_RANGE)) {
+                    MediaFormat.KEY_COLOR_STANDARD, MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.KEY_COLOR_RANGE,
+                    MediaFormat.KEY_ROTATION, MediaFormat.KEY_PROFILE, MediaFormat.KEY_LEVEL)) {
                     if (format.containsKey(key)) appendLine("  $key: ${format.getNumber(key)}")
                 }
                 extractor.selectTrack(i)
-                val times = ArrayList<Long>(180)
-                while (times.size < 180 && extractor.sampleTime >= 0L) {
+                val times = ArrayList<Long>(600)
+                var payloadBytes = 0L
+                val firstTimestamp = extractor.sampleTime
+                while (times.size < 600 && extractor.sampleTime >= 0L &&
+                    extractor.sampleTime < firstTimestamp + 6_000_000L
+                ) {
                     times += extractor.sampleTime
+                    payloadBytes += extractor.sampleSize.coerceAtLeast(0L)
                     if (!extractor.advance()) break
                 }
                 extractor.unselectTrack(i)
                 val ordered = times.distinct().sorted()
                 if (ordered.size >= 2) {
                     val fps = (ordered.size - 1) * 1e6 / (ordered.last() - ordered.first())
-                    appendLine(String.format(Locale.US, "  Sampled %.2f fps from %d presentation timestamps", fps, ordered.size))
+                    val megabits = payloadBytes * 8.0 * fps / ordered.size / 1e6
+                    val worstGap = ordered.zipWithNext { first, next -> (next - first) / 1000.0 }.max()
+                    appendLine(String.format(Locale.US, "  Sampled %.2f fps, %.2f Mb/s, largest frame interval %.2f ms (%d frames)", fps, megabits, worstGap, ordered.size))
                 }
+            }
+            val audio = audioDuration
+            val video = videoDuration
+            if (audio != null && video != null) {
+                appendLine(String.format(Locale.US, "  Audio/video container duration difference: %.1f ms", kotlin.math.abs(audio - video) / 1e3))
             }
         }.trimEnd()
     } catch (_: Exception) {

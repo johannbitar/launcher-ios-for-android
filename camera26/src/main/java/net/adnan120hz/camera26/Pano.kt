@@ -30,7 +30,7 @@ import kotlin.math.tan
  * timed captures with evenly assumed angles (quality gate stated in the
  * UI). Shutter again (or auto-complete at [PANO_TARGET_DEG] / the frame
  * cap) finishes: frames are cylindrically projected by their yaw and
- * feather-blended into ONE JPEG in Pictures/Camera26. If stitching fails,
+ * feather-blended into ONE JPEG in Pictures/Aperture Camera. If stitching fails,
  * the middle frame is saved as a normal photo and the UI says so —
  * nothing silently pretends to be a panorama.
  *
@@ -341,7 +341,7 @@ object PanoStitcher {
     }
 }
 
-/** Saves a panorama (or fallback frame) as JPEG into Pictures/Camera26. */
+/** Saves a panorama (or fallback frame) as JPEG into Pictures/Aperture Camera. */
 object PanoSaver {
     fun saveJpeg(context: Context, bmp: Bitmap): Uri? {
         return try {
@@ -355,7 +355,7 @@ object PanoSaver {
                 put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
                 put(
                     MediaStore.Images.Media.RELATIVE_PATH,
-                    Environment.DIRECTORY_PICTURES + "/Camera26"
+                    Environment.DIRECTORY_PICTURES + "/Aperture Camera"
                 )
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }

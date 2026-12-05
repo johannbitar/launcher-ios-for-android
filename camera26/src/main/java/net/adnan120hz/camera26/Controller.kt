@@ -13,6 +13,7 @@ import android.graphics.Paint
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Range
 import android.view.Surface
@@ -21,6 +22,7 @@ import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.DynamicRange
 import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ExperimentalZeroShutterLag
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
@@ -45,12 +47,14 @@ import androidx.camera.video.VideoRecordEvent
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.google.common.util.concurrent.ListenableFuture
+import java.io.File
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.min
@@ -81,9 +85,16 @@ class CameraController(private val context: Context) {
     private var videoCapture: VideoCapture<Recorder>? = null
     private var recording: Recording? = null
     private val zoomRequests = ZoomRequests()
+    internal val zoomTiming = ZoomTiming()
 
-    /** Photo post-processing (portrait segmentation, grading) off the main thread. */
+    private val captureIo = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val processingExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val toneExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val toneBusy = AtomicBoolean(false)
+    var fastShutterActive = false
+        private set
+    var lowLatencyPhoto = false
+        private set
 
     private var targetRotation = Surface.ROTATION_0
     var activeExtensionMode: Int = ExtensionMode.NONE
@@ -106,11 +117,17 @@ class CameraController(private val context: Context) {
     fun release() {
         stopRecording()
         unbindAll()
+        captureIo.shutdown()
         processingExecutor.shutdown()
+        toneExecutor.shutdown()
     }
 
     val recordingActive: Boolean get() = recording != null
     val videoReady: Boolean get() = videoCapture != null
+
+    fun photoCaptureSize(): android.util.Size? = imageCapture?.resolutionInfo?.cropRect?.let {
+        android.util.Size(it.width(), it.height())
+    }
 
     /** Release the camera completely (the EIS GL pipeline takes over). */
     fun unbindAll() {
@@ -121,6 +138,8 @@ class CameraController(private val context: Context) {
         zoomRequests.reset()
         imageCapture = null
         videoCapture = null
+        fastShutterActive = false
+        lowLatencyPhoto = false
         activeExtensionMode = ExtensionMode.NONE
         ultraHdrPhotoEnabled = false
         videoStabilizationEnabled = false
@@ -137,7 +156,8 @@ class CameraController(private val context: Context) {
         try {
             extensionsManager =
                 ExtensionsManager.getInstanceAsync(context, p).awaitValue(mainExecutor)
-        } catch (e: Throwable) {
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             extensionsManager = null
         }
     }
@@ -175,6 +195,10 @@ class CameraController(private val context: Context) {
         ImageCapture.OUTPUT_FORMAT_RAW in ImageCapture.getImageCaptureCapabilities(info).supportedOutputFormats
     }.getOrDefault(false)
 
+    @androidx.annotation.OptIn(ExperimentalZeroShutterLag::class)
+    fun supportsFastShutter(info: androidx.camera.core.CameraInfo?): Boolean =
+        runCatching { info?.isZslSupported == true }.getOrDefault(false)
+
     fun bind(
         owner: LifecycleOwner,
         surfaceProvider: Preview.SurfaceProvider,
@@ -188,7 +212,13 @@ class CameraController(private val context: Context) {
         videoQuality: Quality,
         videoRange: DynamicRange,
         fps: Int,
-        raw: Boolean = false
+        raw: Boolean = false,
+        quickTakeOnly: Boolean = false,
+        videoBitrate: Int? = null,
+        requestFastShutter: Boolean = false,
+        requestZsl: Boolean = false,
+        everydayPhotoSize: android.util.Size? = null,
+        photoSize: android.util.Size? = null
     ): Boolean {
         val provider = provider ?: return false
         unbindAll()
@@ -203,15 +233,19 @@ class CameraController(private val context: Context) {
             photo: Boolean = includePhoto,
             video: Boolean = includeVideo,
             stabilize: Boolean = true,
-            ultraHdr: Boolean = false
+            ultraHdr: Boolean = false,
+            fastShutter: Boolean = false
         ): Boolean = bindOnce(
             provider, owner, surfaceProvider, selector, extension,
             aspect, maxPhotoDetail, if (mode == CamMode.VIDEO) videoQuality else Quality.FHD,
             if (mode == CamMode.VIDEO) videoRange else DynamicRange.SDR,
-            if (mode == CamMode.VIDEO) fps else 0, photo, video, stabilize, ultraHdr, raw
+            if (mode == CamMode.VIDEO) fps else 0, photo, video, stabilize, ultraHdr, raw, quickTakeOnly, videoBitrate, fastShutter,
+            requestFastShutter && mode == CamMode.PHOTO && extension == ExtensionMode.NONE && !raw &&
+                !maxPhotoDetail && !ultraHdr && photoSize == null,
+            everydayPhotoSize, photoSize
         )
 
-        if (raw) return attempt(base, photo = true, video = false)
+        if (raw || photoSize != null) return attempt(base, photo = true, video = false)
         if (extensionMode != ExtensionMode.NONE) {
             val manager = extensionsManager
             if (preferUltraHdr && Build.VERSION.SDK_INT >= 34 && manager != null) {
@@ -231,20 +265,29 @@ class CameraController(private val context: Context) {
                 return true
             }
         }
+        if (requestZsl && mode == CamMode.PHOTO && !raw && !maxPhotoDetail &&
+            extensionMode == ExtensionMode.NONE && supportsFastShutter(cameraInfo(front, sessionCameraId)) &&
+            attempt(base, photo = true, video = false, fastShutter = true)
+        ) return true
+
         val ultraHdrSupported = preferUltraHdr && Build.VERSION.SDK_INT >= 34 && runCatching {
             val info = base.filter(provider.availableCameraInfos).first()
             ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR in
                 ImageCapture.getImageCaptureCapabilities(info).supportedOutputFormats
         }.getOrDefault(false)
-        if (ultraHdrSupported && attempt(base, ultraHdr = true)) return true
+        if (ultraHdrSupported) {
+            if (attempt(base, ultraHdr = true)) return true
+            if (includePhoto && includeVideo && attempt(base, video = false, ultraHdr = true)) return true
+        }
         if (attempt(base)) return true
         if (includeVideo && attempt(base, stabilize = false)) return true
+        if (includePhoto && includeVideo && attempt(base, video = false)) return true
         if (sessionCameraId != null && attempt(default)) return true
-        // Some devices cannot stream a still and a movie from the same
-        // session. Keep the still camera or video viewfinder usable.
-        return includeVideo && attempt(default, photo = includePhoto, video = false)
+        // A preview alone cannot fulfill a Video binding.
+        return includePhoto && includeVideo && attempt(default, video = false)
     }
 
+    @androidx.annotation.OptIn(ExperimentalZeroShutterLag::class)
     private fun bindOnce(
         provider: ProcessCameraProvider,
         owner: LifecycleOwner,
@@ -260,7 +303,13 @@ class CameraController(private val context: Context) {
         withVideo: Boolean,
         stabilize: Boolean,
         ultraHdr: Boolean,
-        raw: Boolean
+        raw: Boolean,
+        quickTakeOnly: Boolean,
+        videoBitrate: Int?,
+        fastShutter: Boolean,
+        minimizeLatency: Boolean,
+        everydayPhotoSize: android.util.Size?,
+        photoSize: android.util.Size?
     ): Boolean {
         return try {
             val ratio = if (aspect == PhotoAspect.RATIO_16_9 || !withPhoto) {
@@ -282,15 +331,32 @@ class CameraController(private val context: Context) {
                 val resolutions = ResolutionSelector.Builder().setAspectRatioStrategy(aspectStrategy)
                 if ((maxPhotoDetail || raw) && extension == ExtensionMode.NONE) {
                     resolutions.setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
+                        .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                }
+                if (everydayPhotoSize != null && photoSize == null && !raw && !maxPhotoDetail &&
+                    extension == ExtensionMode.NONE && aspect != PhotoAspect.RATIO_16_9
+                ) {
+                    resolutions.setResolutionStrategy(ResolutionStrategy(
+                        everydayPhotoSize, ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                    ))
+                }
+                if (photoSize != null) {
+                    resolutions.setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
+                        .setResolutionStrategy(ResolutionStrategy(photoSize, ResolutionStrategy.FALLBACK_RULE_NONE))
                 }
                 ImageCapture.Builder()
-                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                    .setCaptureMode(when {
+                        fastShutter -> ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG
+                        minimizeLatency -> ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+                        else -> ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+                    })
+                    .apply { if (fastShutter) setFlashMode(ImageCapture.FLASH_MODE_OFF) }
                     .setJpegQuality(100)
                     .apply {
                         if (raw) setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW)
                         else if (ultraHdr) setOutputFormat(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR)
                     }
-                    .setIoExecutor(processingExecutor)
+                    .setIoExecutor(captureIo)
                     .setResolutionSelector(resolutions.build())
                     .setTargetRotation(targetRotation)
                     .build().also(useCases::add)
@@ -300,12 +366,14 @@ class CameraController(private val context: Context) {
             val video = if (withVideo) {
                 val info = selector.filter(provider.availableCameraInfos).first()
                 val caps = Recorder.getVideoCapabilities(info)
-                val selection = if (withPhoto) {
+                val selection = if (withPhoto || quickTakeOnly) {
                     QualitySelector.from(quality, FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD))
                 } else {
                     QualitySelector.from(quality)
                 }
-                val recorder = Recorder.Builder().setQualitySelector(selection).build()
+                val recorder = Recorder.Builder().setQualitySelector(selection).apply {
+                    videoBitrate?.let { setTargetVideoEncodingBitRate(it) }
+                }.build()
                 stabilization = stabilize && caps.isStabilizationSupported
                 VideoCapture.Builder(recorder)
                     .setDynamicRange(videoRange)
@@ -320,8 +388,14 @@ class CameraController(private val context: Context) {
             } else {
                 provider.bindToLifecycle(owner, selector, *useCases.toTypedArray())
             }
+            if (photoSize != null && photo?.resolutionInfo?.resolution != photoSize) {
+                unbindAll()
+                return false
+            }
             imageCapture = photo
             videoCapture = video
+            fastShutterActive = fastShutter && photo != null
+            lowLatencyPhoto = minimizeLatency && photo != null && !fastShutter
             activeExtensionMode = extension
             ultraHdrPhotoEnabled = ultraHdr && photo != null
             videoStabilizationEnabled = stabilization
@@ -377,12 +451,15 @@ class CameraController(private val context: Context) {
     }
 
     private fun submitZoom(active: Camera, request: ZoomRequests.Request) {
+        val issued = if (zoomTiming.enabled) SystemClock.elapsedRealtimeNanos() else 0L
+        val result = runCatching { active.cameraControl.setZoomRatio(request.ratio) }.getOrNull()
         val done = Runnable {
             if (active === camera) {
-                zoomRequests.complete(request)?.let { next -> submitZoom(active, next) }
+                val applied = result != null && runCatching { result.get() }.isSuccess
+                if (issued != 0L) zoomTiming.complete(issued, applied)
+                zoomRequests.complete(request, applied)?.let { next -> submitZoom(active, next) }
             }
         }
-        val result = runCatching { active.cameraControl.setZoomRatio(request.ratio) }.getOrNull()
         if (result != null) result.addListener(done, mainExecutor) else done.run()
     }
 
@@ -410,16 +487,22 @@ class CameraController(private val context: Context) {
 
     // ------------------------------------------------------------- capture
 
-    fun takePhoto(
+    internal fun takePhoto(
         squareCrop: Boolean,
         gradeMatrix: FloatArray? = null,
         portraitStrength: Float? = null,
         photoConfig: PhotoConfig? = null,
+        balanced: Boolean = false,
+        timing: PhotoTiming.Shot,
         onSaved: (Uri) -> Unit,
         onError: (String) -> Unit,
         onNotice: (String) -> Unit = {}
     ) {
         val capture = imageCapture ?: run { onError("Camera is getting ready"); return }
+        if (balanced) {
+            takeBalancedPhoto(capture, timing, onSaved, onError, onNotice)
+            return
+        }
         val needsBitmap = squareCrop || gradeMatrix != null || portraitStrength != null ||
             (photoConfig != null && !photoConfig.isNeutral)
         if (!needsBitmap) {
@@ -429,6 +512,10 @@ class CameraController(private val context: Context) {
                 imageValues(capture.outputFormat == ImageCapture.OUTPUT_FORMAT_RAW)
             ).build()
             capture.takePicture(output, mainExecutor, object : ImageCapture.OnImageSavedCallback {
+                override fun onCaptureStarted() {
+                    timing.started = SystemClock.elapsedRealtimeNanos()
+                }
+
                 override fun onImageSaved(result: ImageCapture.OutputFileResults) {
                     result.savedUri?.let(onSaved) ?: onError("Could not save the photo")
                 }
@@ -441,21 +528,36 @@ class CameraController(private val context: Context) {
         }
 
         capture.takePicture(processingExecutor, object : ImageCapture.OnImageCapturedCallback() {
+            override fun onCaptureStarted() {
+                timing.started = SystemClock.elapsedRealtimeNanos()
+            }
+
             override fun onCaptureSuccess(image: ImageProxy) {
+                timing.imageReady = SystemClock.elapsedRealtimeNanos()
                 val bitmap = runCatching { image.use(::imageProxyToBitmap) }.getOrNull()
                 if (bitmap == null) {
                     mainExecutor.execute { onError("Could not process the photo") }
                     return
                 }
                 fun finish(subject: Bitmap, notice: String? = null) {
-                    val savedUri = runCatching {
-                        val graded = gradeMatrix?.let { applyGrade(subject, it) } ?: subject
-                        val framed = if (squareCrop) cropBitmapToSquare(graded) else graded
-                        val adjusted = if (photoConfig != null && !photoConfig.isNeutral) {
-                            PhotoConfigProcessor.apply(framed, photoConfig)
-                        } else framed
-                        saveProcessedPhoto(adjusted)
-                    }.getOrNull()
+                    var owned = subject
+                    fun transform(convert: (Bitmap) -> Bitmap) {
+                        val previous = owned
+                        owned = convert(previous)
+                        if (previous !== owned) previous.recycle()
+                    }
+                    val savedUri = try {
+                        runCatching {
+                            if (squareCrop) transform(::cropBitmapToSquare)
+                            if (gradeMatrix != null) transform { applyGrade(it, gradeMatrix) }
+                            if (photoConfig != null && !photoConfig.isNeutral) {
+                                transform { PhotoConfigProcessor.apply(it, photoConfig) }
+                            }
+                            saveProcessedPhoto(owned)
+                        }.getOrNull()
+                    } finally {
+                        owned.recycle()
+                    }
                     mainExecutor.execute {
                         if (savedUri == null) {
                             onError("Could not save the photo")
@@ -469,15 +571,15 @@ class CameraController(private val context: Context) {
                     finish(bitmap)
                 } else {
                     PortraitProcessor.process(bitmap, portraitStrength) { portrait ->
-                        if (!processingExecutor.isShutdown) {
-                            runCatching {
-                                processingExecutor.execute {
-                                    finish(
-                                        portrait ?: bitmap,
-                                        if (portrait == null) "Subject not detected. Saved without background blur." else null
-                                    )
-                                }
+                        val subject = portrait ?: bitmap
+                        if (subject !== bitmap) bitmap.recycle()
+                        try {
+                            processingExecutor.execute {
+                                finish(subject, if (portrait == null) "Subject not detected. Saved without background blur." else null)
                             }
+                        } catch (_: java.util.concurrent.RejectedExecutionException) {
+                            subject.recycle()
+                            mainExecutor.execute { onError("Photo processing stopped") }
                         }
                     }
                 }
@@ -487,6 +589,97 @@ class CameraController(private val context: Context) {
                 mainExecutor.execute { onError("Could not take the photo") }
             }
         })
+    }
+
+    private fun takeBalancedPhoto(
+        capture: ImageCapture,
+        timing: PhotoTiming.Shot,
+        onSaved: (Uri) -> Unit,
+        onError: (String) -> Unit,
+        onNotice: (String) -> Unit
+    ) {
+        val source = File(context.cacheDir, "balanced-${timing.requested}.jpg")
+        val output = ImageCapture.OutputFileOptions.Builder(source).build()
+        capture.takePicture(output, processingExecutor, object : ImageCapture.OnImageSavedCallback {
+            override fun onCaptureStarted() {
+                timing.started = SystemClock.elapsedRealtimeNanos()
+            }
+
+            override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                timing.imageReady = SystemClock.elapsedRealtimeNanos()
+                try {
+                    val balancedUri = runCatching {
+                        val memory = android.app.ActivityManager.MemoryInfo()
+                        context.getSystemService(android.app.ActivityManager::class.java)?.getMemoryInfo(memory)
+                        check(!memory.lowMemory) { "The conversion needs additional memory" }
+                        val bitmap = BalancedPhoto.decode(source)
+                        try {
+                            publishPhoto(imageValues()) { uri ->
+                                val resolver = context.contentResolver
+                                val outputStream = resolver.openOutputStream(uri)
+                                    ?: throw IOException("No image output stream")
+                                outputStream.use { BalancedPhoto.encode(bitmap, it) }
+                                resolver.openFileDescriptor(uri, "rw")?.use {
+                                    BalancedPhoto.writeExposureMetadata(source, android.media.ExifInterface(it.fileDescriptor))
+                                }
+                            }
+                        } finally {
+                            bitmap.recycle()
+                        }
+                    }.getOrNull()
+                    val saved = balancedUri ?: publishPhoto(imageValues()) { uri ->
+                        val outputStream = context.contentResolver.openOutputStream(uri)
+                            ?: throw IOException("No image output stream")
+                        outputStream.use { target -> source.inputStream().use { it.copyTo(target) } }
+                    }
+                    mainExecutor.execute {
+                        if (saved == null) {
+                            onError("Could not save the photo")
+                        } else {
+                            if (balancedUri == null) {
+                                timing.path = "Native JPEG fallback"
+                                onNotice("The 24 MP conversion could not finish. The full-resolution original was saved.")
+                            }
+                            onSaved(saved)
+                        }
+                    }
+                } finally {
+                    source.delete()
+                }
+            }
+
+            override fun onError(exception: ImageCaptureException) {
+                source.delete()
+                mainExecutor.execute { onError("Could not take the photo") }
+            }
+        })
+    }
+
+    fun enqueueAutomaticTone(original: Uri, onSaved: (Uri) -> Unit) {
+        val power = context.getSystemService(android.os.PowerManager::class.java)
+        if ((power?.currentThermalStatus ?: 0) >= android.os.PowerManager.THERMAL_STATUS_SEVERE ||
+            !toneBusy.compareAndSet(false, true)
+        ) return
+        try {
+            toneExecutor.execute {
+                try {
+                    val bitmap = AutomaticTone.createCompanion(context, original) ?: return@execute
+                    try {
+                        saveProcessedPhoto(bitmap, "TONE")?.let { saved ->
+                            mainExecutor.execute { onSaved(saved) }
+                        }
+                    } finally {
+                        bitmap.recycle()
+                    }
+                } catch (_: Exception) {
+                    // The native original was already published successfully.
+                } finally {
+                    toneBusy.set(false)
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            toneBusy.set(false)
+        }
     }
 
     /** Capture one still as a rotated Bitmap (time-lapse frame source). */
@@ -509,7 +702,11 @@ class CameraController(private val context: Context) {
         val rotation = image.imageInfo.rotationDegrees
         if (rotation == 0) return bitmap
         val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
-        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        return try {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     /** Apply a real colour grade (FILTER / STYLES) to the captured photo. */
@@ -530,32 +727,41 @@ class CameraController(private val context: Context) {
         )
     }
 
-    private fun imageValues(raw: Boolean = false) = ContentValues().apply {
+    private fun imageValues(raw: Boolean = false, prefix: String = "IMG") = ContentValues().apply {
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
-        put(MediaStore.Images.Media.DISPLAY_NAME, "IMG_$timestamp." + if (raw) "dng" else "jpg")
+        put(MediaStore.Images.Media.DISPLAY_NAME, "${prefix}_$timestamp." + if (raw) "dng" else "jpg")
         put(MediaStore.Images.Media.MIME_TYPE, if (raw) "image/x-adobe-dng" else "image/jpeg")
-        put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Camera26")
+        put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Aperture Camera")
     }
 
-    private fun saveProcessedPhoto(bitmap: Bitmap): Uri? {
-        val resolver = context.contentResolver
-        val values = imageValues().apply { put(MediaStore.Images.Media.IS_PENDING, 1) }
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
-        return try {
-            val output = resolver.openOutputStream(uri) ?: throw IOException("No image output stream")
+    private fun saveProcessedPhoto(bitmap: Bitmap, prefix: String = "IMG"): Uri? =
+        publishPhoto(imageValues(prefix = prefix)) { uri ->
+            val output = context.contentResolver.openOutputStream(uri) ?: throw IOException("No image output stream")
             output.use {
                 if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 100, it)) {
                     throw IOException("JPEG compression failed")
                 }
             }
+        }
+
+    private fun publishPhoto(values: ContentValues, write: (Uri) -> Unit): Uri? {
+        val resolver = context.contentResolver
+        values.put(MediaStore.Images.Media.IS_PENDING, 1)
+        val uri = runCatching { resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) }
+            .getOrNull() ?: return null
+        var committed = false
+        return try {
+            write(uri)
             val published = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
             if (resolver.update(uri, published, null, null) != 1) {
                 throw IOException("Could not publish the photo")
             }
+            committed = true
             uri
         } catch (_: Exception) {
-            runCatching { resolver.delete(uri, null, null) }
             null
+        } finally {
+            if (!committed) runCatching { resolver.delete(uri, null, null) }
         }
     }
 
@@ -568,7 +774,7 @@ class CameraController(private val context: Context) {
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, name)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Camera26")
+            put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Aperture Camera")
         }
         val output = MediaStoreOutputOptions.Builder(
             context.contentResolver,

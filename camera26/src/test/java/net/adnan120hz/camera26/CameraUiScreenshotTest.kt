@@ -317,6 +317,33 @@ class CameraUiScreenshotTest {
     }
 
     @Test
+    fun photoResolutionPickerWithDownsampling() {
+        val high = android.util.Size(8160, 6120)
+        val everyday = android.util.Size(4080, 3060)
+        val samsung = nativePhotoFormats(listOf(everyday), emptyList())
+        org.junit.Assert.assertNull(samsung.sizeFor(24))
+        org.junit.Assert.assertNull(samsung.sizeFor(50))
+        org.junit.Assert.assertNull(balancedOutputFor(everyday.width, everyday.height))
+        val formats = nativePhotoFormats(listOf(everyday), listOf(high))
+        org.junit.Assert.assertEquals(high, formats.sizeFor(24))
+        org.junit.Assert.assertEquals(high, formats.sizeFor(50))
+        org.junit.Assert.assertEquals(balancedPhotoSize, balancedOutputFor(high.width, high.height))
+        org.junit.Assert.assertEquals(android.util.Size(4242, 5656), balancedOutputFor(high.height, high.width))
+        val native24 = android.util.Size(5664, 4248)
+        org.junit.Assert.assertEquals(native24, nativePhotoFormats(listOf(everyday, native24), listOf(high)).sizeFor(24))
+
+        val state = baseState(paparazzi.context).apply {
+            sessionBound = true
+            boundPhotoSize = high
+            photoFormats = formats
+            photoResolution = 24
+            computationalPhoto = true
+            sheet = SheetKind.PHOTO_RESOLUTION
+        }
+        paparazzi.snapshot { Harness(state) }
+    }
+
+    @Test
     fun zoomDialRest() {
         // Lens stops are ordered from the widest angle to the longest.
         val state = baseState(paparazzi.context).apply {
@@ -380,10 +407,14 @@ class CameraUiScreenshotTest {
     }
 
     @Test
-    fun onboardingScreen() {
-        // First-run developer introduction (Developer Adnan.120hz +
-        // TikTok / Website / GitHub links + "Mulai").
-        paparazzi.snapshot { OnboardingScreen(onStart = {}) }
+    fun photoResolutionPanel() {
+        val state = baseState(paparazzi.context).apply {
+            sheet = SheetKind.PHOTO_RESOLUTION
+            boundPhotoSize = android.util.Size(4080, 3060)
+            photoFormats = PhotoFormats(boundPhotoSize)
+            sessionBound = true
+        }
+        paparazzi.snapshot { Harness(state) }
     }
 
     @Test

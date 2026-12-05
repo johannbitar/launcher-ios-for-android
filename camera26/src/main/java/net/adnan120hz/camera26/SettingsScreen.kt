@@ -1,7 +1,5 @@
 package net.adnan120hz.camera26
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -21,6 +19,9 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,12 +35,12 @@ private val SettingsBg = Color(0xFF0B0B0D)
 private val SettingsCard = Color(0xFF1C1C1F)
 
 /**
- * In-app Settings & Info screen: camera preference(s), developer credit,
- * links and licensing — opened from the control sheet, per product spec.
+ * Capture settings, build information, and third-party notices.
  */
 @Composable
-fun CameraSettingsScreen(state: CameraState, onBack: () -> Unit) {
+fun CameraSettingsScreen(state: CameraState, onBack: () -> Unit, onCopyReport: () -> Unit = {}) {
     val context = LocalContext.current
+    var showLicenses by remember { mutableStateOf(false) }
     val versionName = remember {
         try {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
@@ -47,17 +48,6 @@ fun CameraSettingsScreen(state: CameraState, onBack: () -> Unit) {
             null
         }
     } ?: "2.0.0"
-
-    fun openUrl(url: String) {
-        try {
-            context.startActivity(
-                Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-        } catch (e: Throwable) {
-            state.toast = "Tidak ada aplikasi untuk membuka tautan"
-        }
-    }
 
     Box(Modifier.fillMaxSize().background(SettingsBg)) {
         Column(
@@ -106,8 +96,8 @@ fun CameraSettingsScreen(state: CameraState, onBack: () -> Unit) {
                             state.persistAll()
                         },
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = Color(0xFF34C759),
+                            checkedThumbColor = Color.Black,
+                            checkedTrackColor = Color(0xFFE6DFD3),
                             uncheckedThumbColor = Color.White,
                             uncheckedTrackColor = Color(0xFF3A3A3C)
                         )
@@ -115,6 +105,22 @@ fun CameraSettingsScreen(state: CameraState, onBack: () -> Unit) {
                 }
             }
             SettingsCardBox {
+                CameraSettingSwitch(
+                    "Fast shutter",
+                    "Prioritize capture speed. Can select standard JPEG and zero shutter lag when flash is off. Turn off to favor quality.",
+                    state.fastShutter
+                ) {
+                    state.fastShutter = it
+                    state.persistAll()
+                }
+                CameraSettingSwitch(
+                    "Automatic tone",
+                    "Save a separate, gently corrected copy of suitable backlit JPEGs.",
+                    state.automaticTone
+                ) {
+                    state.automaticTone = it
+                    state.persistAll()
+                }
                 CameraSettingSwitch("Live glass", "Sample the viewfinder for the glass controls", state.liveGlass) {
                     state.liveGlass = it
                     state.persistAll()
@@ -124,104 +130,35 @@ fun CameraSettingsScreen(state: CameraState, onBack: () -> Unit) {
                 ) { state.measurePerformance = it }
             }
             Text(
-                "Open Video Formats to choose resolution and frame rate or copy a camera report.",
-                color = Color.White.copy(alpha = 0.60f), fontSize = 12.sp,
-                modifier = Modifier.padding(top = 8.dp)
+                "Copy camera and timing report",
+                color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
+                modifier = Modifier.clickable(onClick = onCopyReport).padding(vertical = 14.dp)
             )
             Spacer(Modifier.height(24.dp))
 
-            // ------------------------------------------------ kredit
-            SettingsSectionTitle("KREDIT")
-            SettingsCardBox {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                    Text(
-                        "Developer Adnan.120hz",
-                        color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Dirancang & dibangun oleh Adnan.120hz.",
-                        color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp
-                    )
-                }
-                SettingsDivider()
-                SettingsLinkRow("GitHub", "github.com/adnan120hz") {
-                    openUrl("https://github.com/adnan120hz")
-                }
-                SettingsDivider()
-                SettingsLinkRow("Website", "adnan120hz.vercel.app") {
-                    openUrl("https://adnan120hz.vercel.app")
-                }
-                SettingsDivider()
-                SettingsLinkRow("TikTok", "@adnan.120hz") {
-                    openUrl("https://www.tiktok.com/@adnan.120hz?_r=1&_t=ZS-9AElXliY2Me")
-                }
-            }
-            Spacer(Modifier.height(24.dp))
-
-            // ------------------------------------------------ lisensi
-            SettingsSectionTitle("LISENSI")
-            SettingsCardBox {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                    Text(
-                        "© Adnan.120hz. Seluruh ikon dan elemen antarmuka dalam aplikasi ini " +
-                            "digambar ulang dari nol — bukan aset Apple. iOS dan iPhone adalah " +
-                            "merek dagang Apple Inc.; aplikasi ini adalah karya independen dan " +
-                            "tidak berafiliasi maupun didukung oleh Apple.",
-                        color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        "Komponen open-source yang digunakan: AndroidX CameraX, Jetpack " +
-                            "Compose dan Kotlin (Apache License 2.0), serta ML Kit Selfie " +
-                            "Segmentation (Google). Lisensi masing-masing komponen berlaku " +
-                            "untuk bagiannya.",
-                        color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp
-                    )
-                }
-            }
-            Spacer(Modifier.height(24.dp))
-
-            // ------------------------------------------------ versi
-            SettingsSectionTitle("VERSI")
+            SettingsSectionTitle("ABOUT")
             SettingsCardBox {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Kamera iOS", color = Color.White, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                    Text("Aperture Camera", color = Color.White, fontSize = 15.sp, modifier = Modifier.weight(1f))
                     Text(versionName, color = Color.White.copy(alpha = 0.55f), fontSize = 14.sp)
                 }
-                // Update notice (only when the GitHub check found a newer
-                // camera release; the check is cached & silent offline).
-                val updTag = state.updateTag
-                val updUrl = state.updateUrl
-                if (updTag != null && updUrl != null) {
-                    SettingsDivider()
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { openUrl(updUrl) }
-                            .padding(horizontal = 16.dp, vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                "Update tersedia",
-                                color = CameraAccent, fontSize = 15.sp, fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                updTag,
-                                color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp
-                            )
-                        }
-                        Text("Unduh  ›", color = CameraAccent, fontSize = 13.sp)
-                    }
-                }
                 SettingsDivider()
-                SettingsLinkRow("Perkenalan Developer", "Adnan.120hz") {
-                    state.settingsOpen = false
-                    state.onboardingVisible = true
+                SettingsLinkRow("Licenses and acknowledgments", if (showLicenses) "Hide" else "Show") {
+                    showLicenses = !showLicenses
+                }
+                if (showLicenses) {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Text("Original project copyright © Adnan.120hz.", color = Color.LightGray, fontSize = 12.sp)
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "CameraX, Jetpack Compose, and Kotlin are licensed under Apache License 2.0. " +
+                                "Google ML Kit is subject to its own terms. iOS and iPhone are trademarks of Apple Inc.",
+                            color = Color.LightGray, fontSize = 12.sp
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(32.dp))

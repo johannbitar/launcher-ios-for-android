@@ -19,6 +19,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
@@ -39,13 +40,22 @@ internal val LocalPreviewGlass = compositionLocalOf<State<PreviewGlassFrame?>?> 
 
 /** Downsampled asynchronous samples leave the main preview and encoder surfaces as-is. */
 @Composable
-internal fun rememberPreviewGlass(view: PreviewView?, enabled: Boolean): State<PreviewGlassFrame?> =
-    produceState<PreviewGlassFrame?>(null, view, enabled) {
+internal fun rememberPreviewGlass(
+    view: PreviewView?,
+    enabled: Boolean,
+    zooming: Boolean
+): State<PreviewGlassFrame?> {
+    val pauseSampling = rememberUpdatedState(zooming)
+    return produceState<PreviewGlassFrame?>(null, view, enabled) {
         value = null
         if (Build.VERSION.SDK_INT < 33 || view == null || !enabled) return@produceState
         val handler = Handler(Looper.getMainLooper())
         val location = IntArray(2)
         while (true) {
+            if (pauseSampling.value) {
+                delay(144)
+                continue
+            }
             val surface = view.findPreviewSurface()
             if (surface != null && surface.holder.surface.isValid && surface.width > 0 && surface.height > 0) {
                 val width = surface.width
@@ -62,6 +72,7 @@ internal fun rememberPreviewGlass(view: PreviewView?, enabled: Boolean): State<P
             delay(144)
         }
     }
+}
 
 private fun View.findPreviewSurface(): SurfaceView? {
     if (this is SurfaceView) return this

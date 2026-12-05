@@ -47,11 +47,11 @@ val PhotoConfigPresets: List<PhotoConfigPreset> = listOf(
         PhotoConfig(sharpness = 0.40f, saturation = 1.60f, contrast = 1.20f, denoise = 0.10f)
     ),
     PhotoConfigPreset(
-        "tajam", "Tajam",
+        "tajam", "Detail",
         PhotoConfig(sharpness = 1.0f, saturation = 1.08f, contrast = 1.10f, denoise = 0.05f)
     ),
     PhotoConfigPreset(
-        "malam", "Malam",
+        "malam", "Low Light",
         PhotoConfig(
             sharpness = 0.15f, saturation = 1.10f, contrast = 0.90f,
             gamma = 1.55f, denoise = 0.75f
@@ -166,7 +166,7 @@ object PhotoConfigProcessor {
                 if (sharp > 0f) {
                     // Unsharp: original + k*(original - blur) against the
                     // pre-denoise blurred copy. fix11: gain 1.5 (was 0.9)
-                    // so "Tajam" at full strength reads as real sharpening.
+                    // so "Detail" at full strength reads as real sharpening.
                     r += ((r - br) * sharp * 1.5f).roundToInt()
                     g += ((g - bg) * sharp * 1.5f).roundToInt()
                     bl += ((bl - bb) * sharp * 1.5f).roundToInt()

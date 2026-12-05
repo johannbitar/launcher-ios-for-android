@@ -91,12 +91,14 @@ class CameraActions(
     val onExposure: (Int) -> Unit,
     val onVideoRes: (VideoResOption) -> Unit,
     val onFps: (Int) -> Unit,
+    val onToggleVideoDetail: () -> Unit = {},
     val onToggleGrid: () -> Unit,
     val onToggleNight: () -> Unit,
     val onToggleHdr: () -> Unit = {},
     val onToggleAutoEnhance: () -> Unit = {},
     val onToggleMaxDetail: () -> Unit = {},
     val onToggleRaw: () -> Unit = {},
+    val onPhotoResolution: (Int) -> Unit = {},
     val onCopyCameraReport: () -> Unit = {},
     val onThumbnailTap: () -> Unit,
     /** Cancel an in-progress panorama sweep (guide ✕). Default: no-op. */
@@ -155,12 +157,17 @@ fun ShutterButton(
                                 displacement.x, displacement.y,
                                 touch.position.y - touch.previousPosition.y,
                                 multiTouch, touch.pressed,
-                                touch.isConsumed && !multiTouch
+                                touch.isConsumed && !multiTouch,
+                                canHold && touch.uptimeMillis - down.uptimeMillis >= 90
                             )
                             if (!multiTouch) touch.consume()
                             state.quickTakeLockArmed = gesture.lockArmed
                             when (result) {
                                 ShutterGesture.Action.TAP -> latestActions.onShutterTap()
+                                ShutterGesture.Action.BEGIN_HOLD_AND_ZOOM -> {
+                                    latestActions.onShutterHoldStart()
+                                    latestActions.onShutterZoom(displacement.y / density)
+                                }
                                 ShutterGesture.Action.ZOOM -> latestActions.onShutterZoom(
                                     (touch.position.y - touch.previousPosition.y) / density
                                 )
@@ -172,12 +179,12 @@ fun ShutterButton(
 
                     try {
                         if (canHold) {
-                            val released = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                            val released = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis.coerceAtMost(300L)) {
                                 track()
                                 true
                             }
-                            if (released == null && gesture.beginHold()) {
-                                latestActions.onShutterHoldStart()
+                            if (released == null) {
+                                if (gesture.beginHold()) latestActions.onShutterHoldStart()
                                 track()
                             }
                         } else {
@@ -439,7 +446,7 @@ private fun GradeSwatches(
         // "No grade" swatch: an ungraded neutral gradient.
         GradeSwatch(
             Color(0xFF8A8F98), Color(0xFF4A4F57),
-            "Tidak ada", selectedId == null
+            "None", selectedId == null
         ) { onSelect(null) }
         presets.forEach { preset ->
             val (top, bottom) = gradeSwatchColors(preset, intensity)
@@ -474,7 +481,7 @@ fun ApertureSlider(state: CameraState) {
     }
     Spacer(Modifier.height(6.dp))
     Text(
-        "Mengatur kekuatan blur latar Portrait di perangkat ini (ƒ kecil = blur kuat).",
+        "A lower aperture value increases background blur.",
         color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp
     )
 }
@@ -495,7 +502,8 @@ fun SubPanelContent(kind: SheetKind, state: CameraState, actions: CameraActions)
             SheetKind.STYLES -> "STYLES"
             SheetKind.APERTURE -> "APERTURE"
             SheetKind.ACTION -> "ACTION"
-            SheetKind.CONFIG -> "CONFIG"
+            SheetKind.CONFIG -> "PHOTO ADJUSTMENTS"
+            SheetKind.PHOTO_RESOLUTION -> "PHOTO RESOLUTION"
             else -> ""
         }
         Text(title, color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -504,13 +512,13 @@ fun SubPanelContent(kind: SheetKind, state: CameraState, actions: CameraActions)
             SheetKind.FLASH -> {
                 if (state.mode == CamMode.VIDEO) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OptionChip("Mati", !state.videoTorch) {
+                        OptionChip("Off", !state.videoTorch) {
                             if (state.videoTorch) {
                                 actions.onToggleTorch()
                                 state.showBanner("FLASH OFF")
                             }
                         }
-                        OptionChip("Nyala", state.videoTorch) {
+                        OptionChip("On", state.videoTorch) {
                             if (!state.videoTorch) {
                                 actions.onToggleTorch()
                                 state.showBanner("FLASH ON")
@@ -519,7 +527,7 @@ fun SubPanelContent(kind: SheetKind, state: CameraState, actions: CameraActions)
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Flash video memakai lampu senter kamera.",
+                        "Use the camera light while recording.",
                         color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp
                     )
                 } else {
@@ -576,8 +584,8 @@ fun SubPanelContent(kind: SheetKind, state: CameraState, actions: CameraActions)
             SheetKind.ACTION -> {
                 // Master ACTION toggle.
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OptionChip("Nonaktif", !state.actionOn) { state.actionOn = false }
-                    OptionChip("Aktif", state.actionOn) { state.actionOn = true }
+                    OptionChip("Off", !state.actionOn) { state.actionOn = false }
+                    OptionChip("On", state.actionOn) { state.actionOn = true }
                 }
                 Spacer(Modifier.height(14.dp))
                 // 2.0.0: the sheet names the stabilisation path that is
@@ -594,11 +602,11 @@ fun SubPanelContent(kind: SheetKind, state: CameraState, actions: CameraActions)
                 when {
                     state.caps.gyroAvailable -> {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OptionChip("Nonaktif", !state.eisEnabled) {
+                            OptionChip("Off", !state.eisEnabled) {
                                 state.eisEnabled = false
                                 state.persistAll()
                             }
-                            OptionChip("Aktif", state.eisEnabled) {
+                            OptionChip("On", state.eisEnabled) {
                                 state.eisEnabled = true
                                 state.persistAll()
                             }
@@ -607,28 +615,28 @@ fun SubPanelContent(kind: SheetKind, state: CameraState, actions: CameraActions)
                         Text(
                             when {
                                 state.eisActive ->
-                                    "EIS software (gyro) sedang aktif."
+                                    "Gyro stabilization is active."
                                 state.eisFailed && hwStab ->
-                                    "EIS software tidak berjalan di perangkat ini — ACTION memakai stabilisasi hardware (API kamera)."
+                                    "Action uses hardware stabilization on this device."
                                 state.eisFailed ->
-                                    "EIS software tidak berjalan di perangkat ini — rekaman tanpa stabilisasi."
+                                    "Software stabilization could not start. Video uses the standard recording mode."
                                 state.actionOn ->
-                                    "EIS software (gyro) menyala otomatis saat ACTION aktif di mode VIDEO."
+                                    "Gyro stabilization starts when Action is enabled in Video."
                                 else ->
-                                    "Aktifkan ACTION untuk menyalakan EIS software (gyro) di mode VIDEO."
+                                    "Enable Action in Video to use gyro stabilization."
                             },
                             color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp
                         )
                     }
                     hwStab -> {
                         Text(
-                            "Tidak ada gyroscope — ACTION memakai stabilisasi hardware (OIS/EIS via API kamera).",
+                            "Action uses the camera’s hardware stabilization on this device.",
                             color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp
                         )
                     }
                     else -> {
                         Text(
-                            "Perangkat ini tidak melaporkan gyroscope maupun stabilisasi hardware — ACTION merekam tanpa stabilisasi.",
+                            "This camera has no available stabilization mode.",
                             color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp
                         )
                     }
@@ -649,7 +657,7 @@ fun SubPanelContent(kind: SheetKind, state: CameraState, actions: CameraActions)
 
 /**
  * CONFIG panel: this app's own photo-quality configuration. Preset chips
- * fill the five sliders; any slider move marks the setup "Kustom". All of
+ * fill the five sliders; any slider move marks the setup "Custom". All of
  * it is applied for real to captured photos (PhotoConfigProcessor) — the
  * panel says so instead of pretending to be a GCam XML import.
  */
@@ -666,7 +674,7 @@ private fun ConfigPanel(state: CameraState) {
             }
         }
         if (state.configPresetId == "custom") {
-            OptionChip("Kustom", true) { /* already custom */ }
+            OptionChip("Custom", true) { /* already custom */ }
         }
     }
     Spacer(Modifier.height(14.dp))
@@ -710,15 +718,15 @@ private fun ConfigPanel(state: CameraState) {
     }
 
     configSlider(
-        "Ketajaman", "${(state.configSharpness * 100).roundToInt()}",
+        "Sharpness", "${(state.configSharpness * 100).roundToInt()}",
         state.configSharpness, 0f..1f
     ) { state.configSharpness = it }
     configSlider(
-        "Saturasi", String.format(Locale.US, "%.2f", state.configSaturation),
+        "Saturation", String.format(Locale.US, "%.2f", state.configSaturation),
         state.configSaturation, 0f..2f
     ) { state.configSaturation = it }
     configSlider(
-        "Kontras", String.format(Locale.US, "%.2f", state.configContrast),
+        "Contrast", String.format(Locale.US, "%.2f", state.configContrast),
         state.configContrast, 0.4f..1.8f
     ) { state.configContrast = it }
     configSlider(
@@ -726,14 +734,14 @@ private fun ConfigPanel(state: CameraState) {
         state.configGamma, 0.5f..2f
     ) { state.configGamma = it }
     configSlider(
-        "Reduksi Noise", "${(state.configDenoise * 100).roundToInt()}",
+        "Noise reduction", "${(state.configDenoise * 100).roundToInt()}",
         state.configDenoise, 0f..1f
     ) { state.configDenoise = it }
 
     Spacer(Modifier.height(10.dp))
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
-            "Mode pro bawaan aplikasi ini — diterapkan nyata pada hasil foto di semua perangkat.",
+            "These adjustments apply to the saved photo.",
             color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp,
             modifier = Modifier.weight(1f)
         )
@@ -786,6 +794,9 @@ fun ResolutionCard(state: CameraState, actions: CameraActions, modifier: Modifie
                 }
             }
         }
+        if (!timeLapse && selected?.detailBitrate != null) {
+            OptionChip("Higher bitrate", state.detailVideo, actions.onToggleVideoDetail)
+        }
         if (formats.isEmpty()) {
             Text("Video formats are unavailable for this lens.", color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
         }
@@ -799,11 +810,48 @@ fun ResolutionCard(state: CameraState, actions: CameraActions, modifier: Modifie
 }
 
 @Composable
+internal fun PhotoResolutionCard(state: CameraState, actions: CameraActions, modifier: Modifier = Modifier) {
+    Column(
+        modifier.clip(RoundedCornerShape(24.dp)).background(GlassPanelBrush).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text("Photo resolution", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        val current = state.boundPhotoSize
+        if (current != null) {
+            val label = if (state.computationalPhoto) "Sensor source" else "Current capture"
+            Text("$label · ${current.width} × ${current.height}", color = Color.LightGray, fontSize = 12.sp)
+        }
+        val everyday = state.photoFormats.everyday
+        val everydayLabel = everyday?.let { "${(it.width.toLong() * it.height / 1e6).roundToInt()} MP" }
+            ?: "Everyday"
+        OptionChip(everydayLabel, state.photoResolution == 12 || state.photoFormats.sizeFor(state.photoResolution) == null) {
+            actions.onPhotoResolution(12)
+        }
+        for (megapixels in listOf(24, 50)) {
+            val output = state.photoFormats.outputSizeFor(megapixels)
+            if (output != null && state.uneditedPhoto) {
+                val label = if (megapixels == 24 && state.photoFormats.native24 == null) "Downsampled" else "Native"
+                OptionChip("$megapixels MP · $label", state.photoResolution == megapixels) {
+                    actions.onPhotoResolution(megapixels)
+                }
+                Text("${output.width} × ${output.height} at 4:3", color = Color.LightGray, fontSize = 12.sp)
+            } else {
+                Text(
+                    if (output == null) "$megapixels MP · Unavailable on this camera"
+                    else "$megapixels MP · Use 4:3 with photo edits off",
+                    color = Color.White.copy(alpha = 0.63f), fontSize = 12.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
 internal fun ZoomControls(state: CameraState, actions: CameraActions) {
     val latestActions by rememberUpdatedState(actions)
     Box(
         Modifier.pointerInput(state) {
-            val sensitivity = 148.dp.toPx()
+            val wheelHeight = ZoomWheelHeight.toPx()
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 if (state.dialMax <= state.dialMin) return@awaitEachGesture
@@ -836,7 +884,9 @@ internal fun ZoomControls(state: CameraState, actions: CameraActions) {
                 latestActions.onDialShow()
                 var ratio = state.zoomRatio
                 fun adjust(dx: Float) {
-                    ratio = zoomAfterDrag(ratio, dx, sensitivity, state.dialMin, state.dialMax)
+                    val min = state.dialMin
+                    val max = state.dialMax
+                    ratio = zoomAfterDrag(ratio, dx, zoomWheelSensitivity(wheelHeight, min, max), min, max)
                     latestActions.onZoomDial(ratio)
                 }
                 try {
@@ -844,7 +894,7 @@ internal fun ZoomControls(state: CameraState, actions: CameraActions) {
                     while (state.dialVisible) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         val touch = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (touch.isConsumed || event.changes.count { it.pressed } > 1) break
+                        if (state.pinchActive || touch.isConsumed || event.changes.count { it.pressed } > 1) break
                         val dx = touch.position.x - touch.previousPosition.x
                         touch.consume()
                         if (!touch.pressed) break
@@ -1091,7 +1141,7 @@ fun IosAdjustBar(kind: SheetKind, state: CameraState, actions: CameraActions) {
                         }
                     } else {
                         Text(
-                            "Exposure compensation tidak didukung kamera ini.",
+                            "Exposure compensation is unavailable for this lens.",
                             color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp,
                             modifier = Modifier.weight(1f)
                         )

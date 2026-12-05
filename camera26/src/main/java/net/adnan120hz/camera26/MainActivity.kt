@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
@@ -45,7 +46,20 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 
+internal fun Context.cameraEnglishContext(): Context {
+    val english = java.util.Locale.US
+    val configuration = Configuration(resources.configuration).apply {
+        setLocale(english)
+        setLayoutDirection(english)
+    }
+    return createConfigurationContext(configuration)
+}
+
 class MainActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(newBase.cameraEnglishContext())
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -132,14 +146,14 @@ private fun PermissionScreen(
         CameraBodyGlyph(Color.White, Modifier.size(92.dp))
         Spacer(Modifier.height(26.dp))
         Text(
-            "Akses Kamera",
+            "Camera access",
             color = Color.White,
             fontSize = 24.sp,
             fontWeight = FontWeight.Bold
         )
         Spacer(Modifier.height(10.dp))
         Text(
-            "Camera26 membutuhkan akses ke kamera agar kamu bisa mengambil foto dan merekam video. Foto dan video hanya disimpan di galeri perangkatmu.",
+            "Allow camera access to take photos and record videos. Captures are saved to your device.",
             color = Color.White.copy(alpha = 0.65f),
             fontSize = 14.sp,
             textAlign = TextAlign.Center
@@ -147,7 +161,7 @@ private fun PermissionScreen(
         Spacer(Modifier.height(30.dp))
         if (permanent) {
             Text(
-                "Izin kamera dimatikan. Aktifkan lewat Pengaturan sistem untuk melanjutkan.",
+                "Enable camera access in Android Settings to continue.",
                 color = CameraAccent,
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center
@@ -161,7 +175,7 @@ private fun PermissionScreen(
                 ),
                 shape = RoundedCornerShape(50)
             ) {
-                Text("Buka Pengaturan", fontWeight = FontWeight.Bold)
+                Text("Open Settings", fontWeight = FontWeight.Bold)
             }
         } else {
             Button(
@@ -173,7 +187,7 @@ private fun PermissionScreen(
                 shape = RoundedCornerShape(50)
             ) {
                 Text(
-                    if (asked) "Coba Lagi" else "Izinkan Akses Kamera",
+                    if (asked) "Try Again" else "Allow Camera Access",
                     fontWeight = FontWeight.Bold
                 )
             }

@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraConstrainedHighSpeedCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
@@ -33,10 +34,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
-/** Camera2 sends full-size frames directly to the hardware recorder. */
-internal class EightKRecorder(
+/** Camera2 feeds the hardware encoder directly for native 8K and constrained high-speed profiles. */
+internal class NativeVideoRecorder(
     context: Context,
-    val profile: EightKProfile,
+    val profile: NativeVideoProfile,
     val texture: SurfaceTexture,
     private val onReady: (Boolean) -> Unit,
     private val onStarted: () -> Unit,
@@ -48,7 +49,7 @@ internal class EightKRecorder(
     private val main = ContextCompat.getMainExecutor(app)
     private val manager = checkNotNull(app.getSystemService(CameraManager::class.java))
     private val chars = manager.getCameraCharacteristics(profile.cameraId)
-    private val worker = HandlerThread("Camera26-8K").apply { start() }
+    private val worker = HandlerThread("Camera26-native-video").apply { start() }
     private val handler = Handler(worker.looper)
     private val viewfinder = Surface(texture)
     private var device: CameraDevice? = null
@@ -138,7 +139,7 @@ internal class EightKRecorder(
                 recording = file
                 configure(file)
             } catch (error: Exception) {
-                Log.w(TAG, "Could not prepare 8K recording", error)
+                Log.w(TAG, "Could not prepare native recording", error)
                 main.execute { onFinished(null); onReady(true) }
             }
         }
@@ -150,7 +151,7 @@ internal class EightKRecorder(
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, name)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Camera26")
+            put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Aperture Camera")
             put(MediaStore.Video.Media.IS_PENDING, 1)
         }
         val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
@@ -214,9 +215,8 @@ internal class EightKRecorder(
                         ) {
                             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                         }
-                        if (file != null) profile.aeRange?.let {
-                            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it)
-                        }
+                        val rate = if (file == null) profile.highSpeedPreviewRate else profile.aeRange
+                        rate?.let { builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
                         if (profile.opticalStabilization) {
                             builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
                         }
@@ -249,14 +249,16 @@ internal class EightKRecorder(
             if (Build.VERSION.SDK_INT >= 31 && profile.maximumSensorResolution) {
                 builder.set(CaptureRequest.SENSOR_PIXEL_MODE, CaptureRequest.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
             }
-            val config = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, { handler.post(it) }, callback)
-            if (Build.VERSION.SDK_INT >= 35 &&
+            val type = if (profile.highSpeedPreviewRate == null) SessionConfiguration.SESSION_REGULAR
+                else SessionConfiguration.SESSION_HIGH_SPEED
+            val config = SessionConfiguration(type, outputs, { handler.post(it) }, callback)
+            if (type == SessionConfiguration.SESSION_REGULAR && Build.VERSION.SDK_INT >= 35 &&
                 (chars.get(CameraCharacteristics.INFO_SESSION_CONFIGURATION_QUERY_VERSION) ?: 0) >= 35
             ) {
                 config.sessionParameters = builder.build()
                 val supported = runCatching { device.isSessionConfigurationSupported(config) }.getOrNull()
                 if (supported == false) {
-                    val target = if (file == null) "preview" else "preview and 7680 × 4320 recorder"
+                    val target = if (file == null) "preview" else "preview and ${profile.size} recorder"
                     failConfiguration(IllegalStateException("Camera2 rejected the $target stream combination."))
                     return
                 }
@@ -339,6 +341,7 @@ internal class EightKRecorder(
             val active = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return@post
             val builder = request ?: return@post
             val capture = session ?: return@post
+            if (capture is CameraConstrainedHighSpeedCaptureSession) return@post
             val crop = if (usesZoomRatio()) active else crop(active)
             val halfSide = (minOf(crop.width(), crop.height()) / 12).coerceAtLeast(1)
             val cx = crop.left + (crop.width() * x.coerceIn(0f, 1f)).roundToInt()
@@ -389,7 +392,12 @@ internal class EightKRecorder(
         chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)?.let {
             builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, exposure.coerceIn(it.lower, it.upper))
         }
-        capture.setRepeatingRequest(builder.build(), null, handler)
+        val request = builder.build()
+        if (capture is CameraConstrainedHighSpeedCaptureSession) {
+            capture.setRepeatingBurst(capture.createHighSpeedRequestList(request), null, handler)
+        } else {
+            capture.setRepeatingRequest(request, null, handler)
+        }
     }
 
     private fun usesZoomRatio(): Boolean =
@@ -410,8 +418,8 @@ internal class EightKRecorder(
     private fun reportUnavailable(error: Exception? = null) {
         if (closing || unavailableReported) return
         unavailableReported = true
-        if (error != null) Log.w(TAG, "8K camera unavailable", error)
-        val message = error?.message ?: "Camera2 could not open or configure the native 8K session."
+        if (error != null) Log.w(TAG, "Native video unavailable", error)
+        val message = error?.message ?: "Camera2 could not open or configure the selected recording session."
         main.execute { onUnavailable(message) }
     }
 
@@ -437,6 +445,6 @@ internal class EightKRecorder(
     }
 
     private companion object {
-        const val TAG = "Camera26-8K"
+        const val TAG = "Camera26-native-video"
     }
 }
