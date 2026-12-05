@@ -6,7 +6,6 @@ import android.os.HandlerThread
 import android.view.FrameMetrics
 import android.view.Window
 import java.util.Locale
-import kotlin.math.ceil
 
 /** Opt-in window timing, independent of preview and encoder timestamps. */
 internal class CameraTiming(window: Window) : AutoCloseable {
@@ -16,6 +15,8 @@ internal class CameraTiming(window: Window) : AutoCloseable {
     private var samples = 0L
     private var missedDeadlines = 0L
     private var droppedReports = 0L
+    private var deadlineSamples = 0L
+    private var label = "General use"
     private val listener = Window.OnFrameMetricsAvailableListener { _, metrics, dropped ->
         val duration = metrics.getMetric(FrameMetrics.TOTAL_DURATION)
         val deadline = if (Build.VERSION.SDK_INT >= 31) metrics.getMetric(FrameMetrics.DEADLINE) else -1
@@ -23,7 +24,10 @@ internal class CameraTiming(window: Window) : AutoCloseable {
             if (duration > 0) {
                 durations[(samples % durations.size).toInt()] = duration
                 samples++
-                if (deadline > 0 && duration > deadline) missedDeadlines++
+                if (deadline > 0) {
+                    deadlineSamples++
+                    if (duration > deadline) missedDeadlines++
+                }
             }
             droppedReports += dropped
         }
@@ -33,18 +37,25 @@ internal class CameraTiming(window: Window) : AutoCloseable {
         window.addOnFrameMetricsAvailableListener(listener, Handler(worker.looper))
     }
 
-    fun report(): String {
-        val (frames, missed, dropped) = synchronized(durations) {
-            Triple(durations.copyOf(minOf(samples, durations.size.toLong()).toInt()), missedDeadlines, droppedReports)
+    fun startSample(name: String) {
+        synchronized(durations) {
+            label = name
+            samples = 0L
+            missedDeadlines = 0L
+            droppedReports = 0L
+            deadlineSamples = 0L
         }
-        if (frames.isEmpty()) return "No window frame timings collected."
-        frames.sort()
-        fun percentile(fraction: Double) = frames[ceil(frames.size * fraction).toInt() - 1] / 1e6
-        return String.format(
-            Locale.US, "Window frames (last %d): median %.2f ms, p95 %.2f ms. " +
-                "Session: %d frame deadlines missed, %d metric callbacks dropped.",
-            frames.size, percentile(0.50), percentile(0.95), missed, dropped
-        )
+    }
+
+    fun report(): String = synchronized(durations) {
+        val frames = durations.copyOf(minOf(samples, durations.size.toLong()).toInt())
+        buildString {
+            appendLine("Window frame timing · $label")
+            appendTiming("Total render duration", frames.toList())
+            val missed = if (deadlineSamples == 0L) "unavailable"
+                else String.format(Locale.US, "%.1f%%", 100.0 * missedDeadlines / deadlineSamples)
+            append("  Missed deadlines: $missedDeadlines / $deadlineSamples ($missed) · callbacks dropped: $droppedReports")
+        }
     }
 
     override fun close() {

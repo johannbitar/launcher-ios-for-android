@@ -57,6 +57,20 @@ internal data class CameraVideoFormats(
     val highSpeed: Map<String, NativeVideoProfile>
 )
 
+internal fun standardVideoOptions(
+    options: List<VideoResOption>, hdr: Boolean, advancedSizes: Boolean
+): List<VideoResOption> {
+    val sizes = if (advancedSizes) listOf("UHD", "FHD", "HD", "SD") else listOf("UHD", "FHD")
+    val filtered = sizes.mapNotNull { size ->
+        val hdrOption = if (hdr) options.firstOrNull {
+            it.qualityName.startsWith("${size}_") && it.dynamicRange != DynamicRange.SDR
+        } else null
+        hdrOption ?: options.firstOrNull { it.qualityName == size }
+    }
+    return filtered.ifEmpty { options.filter { it.qualityName == "HD" || it.qualityName == "SD" } } +
+        listOfNotNull(options.firstOrNull { it.qualityName == EIGHT_K_QUALITY })
+}
+
 internal fun readVideoFormats(
     context: Context,
     info: CameraInfo,

@@ -7,6 +7,7 @@ import android.graphics.Shader
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.TextureView
@@ -46,17 +47,20 @@ internal val LocalPreviewGlass = compositionLocalOf<State<PreviewGlassFrame?>?> 
 internal fun rememberPreviewGlass(
     view: PreviewView?,
     enabled: Boolean,
-    zooming: Boolean
+    zooming: Boolean,
+    lastZoomInteractionMs: Long = 0L
 ): State<PreviewGlassFrame?> {
     val pauseSampling = rememberUpdatedState(zooming)
+    val recentInput = rememberUpdatedState(lastZoomInteractionMs)
     return produceState<PreviewGlassFrame?>(null, view, enabled) {
         value = null
         if (Build.VERSION.SDK_INT < 33 || view == null || !enabled) return@produceState
         val handler = Handler(Looper.getMainLooper())
         val location = IntArray(2)
         while (true) {
-            if (pauseSampling.value) {
-                delay(144)
+            if (pauseSampling.value || SystemClock.uptimeMillis() - recentInput.value < 240L) {
+                value = null
+                delay(100)
                 continue
             }
             val preview = view.findPreviewOutput()
@@ -79,12 +83,12 @@ internal fun rememberPreviewGlass(
                 value = null
             }
             // A single small sample feeds every visible glass control.
-            delay(175)
+            delay(if (preview is TextureView) 360 else 200)
         }
     }
 }
 
-private fun View.findPreviewOutput(): View? {
+internal fun View.findPreviewOutput(): View? {
     if (this is SurfaceView || this is TextureView) return this
     if (this is ViewGroup) {
         for (i in 0 until childCount) getChildAt(i).findPreviewOutput()?.let { return it }

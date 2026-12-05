@@ -19,6 +19,10 @@ internal class CameraFrames {
     private var lastIso: Int? = null
     private var lastExposure: Long? = null
     private var transitions = 0
+    private var framesWithPhysicalId = 0
+    private var framesWithZoom = 0
+    private var previewZoomTarget: Pair<Float, Long>? = null
+    private val resultZoomTimes = ArrayDeque<Long>(120)
     private val sensorIntervals = ArrayDeque<Long>(240)
     private val switchIntervals = ArrayDeque<String>(32)
     private val focusTimes = ArrayDeque<Long>(16)
@@ -30,6 +34,7 @@ internal class CameraFrames {
         firstSessionFrameMs = null
         lastSensor = 0L
         lastMember = null
+        previewZoomTarget = null
         return object : CameraCaptureSession.CaptureCallback() {
             private var first = true
 
@@ -53,6 +58,16 @@ internal class CameraFrames {
                         if (firstCameraFrameMs == null) firstCameraFrameMs = (arrived - cameraScreenStarted) / 1_000_000
                     }
                     if (!enabled) return
+                    if (member != null) framesWithPhysicalId++
+                    if (zoom != null) {
+                        framesWithZoom++
+                        val target = previewZoomTarget
+                        if (target != null && kotlin.math.abs(zoom - target.first) <= maxOf(0.012f, target.first * 0.012f)) {
+                            if (resultZoomTimes.size == 120) resultZoomTimes.removeFirst()
+                            resultZoomTimes.addLast(SystemClock.elapsedRealtimeNanos() - target.second)
+                            previewZoomTarget = null
+                        }
+                    }
                     val previousMember = lastMember
                     if (sensor > lastSensor && lastSensor > 0) {
                         val gap = sensor - lastSensor
@@ -66,7 +81,7 @@ internal class CameraFrames {
                         }
                     }
                     lastSensor = sensor
-                    lastMember = member
+                    if (member != null) lastMember = member
                     lastIso = result.get(CaptureResult.SENSOR_SENSITIVITY)
                     lastExposure = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
                 }
@@ -80,8 +95,17 @@ internal class CameraFrames {
     }
 
     @Synchronized
+    fun zoomSubmitted(ratio: Float, issued: Long) {
+        previewZoomTarget = ratio to issued
+    }
+
+    @Synchronized
     fun clear() {
         transitions = 0
+        framesWithPhysicalId = 0
+        framesWithZoom = 0
+        previewZoomTarget = null
+        resultZoomTimes.clear()
         sensorIntervals.clear()
         switchIntervals.clear()
         focusTimes.clear()
@@ -102,8 +126,11 @@ internal class CameraFrames {
         firstSessionFrameMs?.let { appendLine("  Last bind to first completed preview result: $it ms") }
         appendTiming("Camera sensor intervals", sensorIntervals.toList())
         appendTiming("Tap-to-focus request to successful callback", focusTimes.toList())
+        appendTiming("Submit to preview capture result matching the latest ratio", resultZoomTimes.toList())
+        appendLine("  Results reporting ratio: $framesWithZoom")
+        appendLine("  Results reporting physical ID: $framesWithPhysicalId")
         appendLine("  Physical lens changes observed: $transitions")
-        appendLine("  Active physical ID: ${lastMember ?: "not reported in this sample"}")
+        appendLine("  Last reported physical ID: ${lastMember ?: "not available"}")
         if (lastExposure != null && lastIso != null) {
             appendLine(String.format(Locale.US, "  Latest ISO %d · exposure %.2f ms", lastIso, checkNotNull(lastExposure) / 1e6))
         }

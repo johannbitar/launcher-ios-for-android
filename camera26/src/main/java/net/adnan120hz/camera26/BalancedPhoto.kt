@@ -11,13 +11,19 @@ import java.io.OutputStream
 
 /** Downsample a full-detail sensor JPEG. The caller keeps the original when this cannot complete. */
 internal object BalancedPhoto {
-    fun decode(source: File): Bitmap = ImageDecoder.decodeBitmap(
+    fun decode(source: File, aspect: PhotoAspect? = null): Bitmap = ImageDecoder.decodeBitmap(
         ImageDecoder.createSource(source)
     ) { decoder, info, _ ->
         val input = info.size
         check(input.width.toLong() * input.height <= 64_000_000L)
         val target: Size = checkNotNull(balancedOutputFor(input.width, input.height))
         decoder.setTargetSize(target.width, target.height)
+        if (aspect != null) {
+            val crop = photoCropSize(target.width, target.height, aspect, 1f)
+            val left = (target.width - crop.width) / 2
+            val top = (target.height - crop.height) / 2
+            decoder.setCrop(android.graphics.Rect(left, top, left + crop.width, top + crop.height))
+        }
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
     }

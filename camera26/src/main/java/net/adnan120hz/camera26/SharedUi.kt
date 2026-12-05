@@ -826,19 +826,23 @@ internal fun PhotoResolutionCard(state: CameraState, actions: CameraActions, mod
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text("Photo resolution", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-        val current = state.boundPhotoSize
-        if (current != null) {
-            val scale = state.imageZoomScale
-            val side = minOf(current.width, current.height)
-            val width = ((if (state.aspect == PhotoAspect.SQUARE) side else current.width) / scale).toInt()
-            val height = ((if (state.aspect == PhotoAspect.SQUARE) side else current.height) / scale).toInt()
-            Text("${width} × ${height} · ${String.format(Locale.US, "%.1f", width.toLong() * height / 1e6)} MP",
-                color = Color.White, fontSize = 12.sp)
+        val aspect = when (state.aspect) {
+            PhotoAspect.RATIO_4_3 -> "4:3"
+            PhotoAspect.RATIO_16_9 -> "16:9"
+            PhotoAspect.SQUARE -> "1:1"
+        }
+        Text("${state.photoResolution} MP preference · $aspect", color = Color.White, fontSize = 12.sp)
+        state.boundPhotoSize?.let { source ->
+            Text("Camera stream ${source.width} × ${source.height}", color = Color.LightGray, fontSize = 11.sp)
+        }
+        state.estimatedPhotoDimensions()?.let { size ->
+            val mp = String.format(Locale.US, "%.2f", size.width.toLong() * size.height / 1e6)
+            Text("Output estimate ${size.width} × ${size.height} · $mp MP", color = Color.White, fontSize = 12.sp)
         }
         val everyday = state.photoFormats.everyday
         val everydayLabel = everyday?.let { "${(it.width.toLong() * it.height / 1e6).roundToInt()} MP" }
             ?: "Everyday"
-        OptionChip("4:3 · $everydayLabel", state.aspect == PhotoAspect.RATIO_4_3 && (state.photoResolution == 12 || state.photoFormats.sizeFor(state.photoResolution) == null)) {
+        OptionChip("Everyday · $everydayLabel", state.photoResolution == 12) {
             actions.onPhotoResolution(12)
         }
         for (megapixels in listOf(24, 50)) {
@@ -848,7 +852,7 @@ internal fun PhotoResolutionCard(state: CameraState, actions: CameraActions, mod
                 OptionChip("$megapixels MP · $label", state.photoResolution == megapixels) {
                     actions.onPhotoResolution(megapixels)
                 }
-                Text("${output.width} × ${output.height} at 4:3", color = Color.LightGray, fontSize = 12.sp)
+                Text("${output.width} × ${output.height} before aspect crop", color = Color.LightGray, fontSize = 12.sp)
             }
         }
     }

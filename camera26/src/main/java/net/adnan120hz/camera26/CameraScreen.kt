@@ -30,6 +30,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -179,13 +180,17 @@ fun CameraScreen() {
     val state = remember { CameraState(context) }
     val controller = remember { CameraController(context) }
     val scope = rememberCoroutineScope()
+    val videoEvidence = remember(context) { VideoEvidenceLog(context.applicationContext) }
     var previewView by remember { mutableStateOf<PreviewView?>(null) }
     val captureFlash = remember { Animatable(0f) }
     val focusScale = remember { Animatable(1f) }
     var exposureAcc by remember { mutableFloatStateOf(0f) }
-    var zoomAnimation by remember { mutableStateOf<Job?>(null) }
     val photoQueue = remember { PhotoCaptureQueue() }
+    var benchmarkJob by remember { mutableStateOf<Job?>(null) }
+    var benchmarkProgress by remember { mutableStateOf<String?>(null) }
+    var benchmarkSummary by remember { mutableStateOf<String?>(null) }
     val photoTiming = remember { PhotoTiming() }
+    var rejectedPhotoProfile by remember { mutableStateOf<Triple<Pair<Boolean,String?>, Int, PhotoAspect>?>(null) }
     var shutterDown by remember { mutableLongStateOf(0L) }
     var firstPreviewMs by remember { mutableStateOf<Long?>(null) }
     val startupNanos = remember { SystemClock.elapsedRealtimeNanos() }
@@ -237,7 +242,8 @@ fun CameraScreen() {
     val videoProbeKey = Triple(cameraKey, rejectedEightKCameraIds, rejectedHighSpeedIds)
     var probedVideoKey by remember { mutableStateOf<Triple<Pair<Boolean, String?>, Set<String>, Set<String>>?>(null) }
     val videoFormatsReady = probedVideoKey == videoProbeKey
-    val needsVideoFormats = state.capsReady
+    val needsVideoFormats = state.capsReady &&
+        (state.mode.recordsVideo || state.mode == CamMode.TIME_LAPSE || state.settingsOpen || firstPreviewMs != null)
     val selectedNativeProfile = if (videoFormatsReady && state.mode.recordsVideo) {
         when (state.videoRes?.qualityName) {
             EIGHT_K_QUALITY -> eightKProfile
@@ -300,8 +306,15 @@ fun CameraScreen() {
         }
     }
 
-    fun doCapture() {
-        if (!state.sessionBound) return
+    fun doCapture(
+        touchReleased: Long = 0L,
+        benchmark: Boolean = false,
+        completed: (Boolean) -> Unit = {}
+    ) {
+        if (!state.sessionBound) {
+            completed(false)
+            return
+        }
         val portraitStrength = if (state.mode == CamMode.PORTRAIT &&
             state.appliedExtension != ExtensionMode.BOKEH && state.softwarePortraitAvailable
         ) state.apertureStrength else null
@@ -309,23 +322,25 @@ fun CameraScreen() {
             state.activeGradeMatrix()
         } else null
         val photoConfig = if (state.mode == CamMode.PHOTO) state.photoConfig() else null
-        val square = state.aspect == PhotoAspect.SQUARE
+        val cropAspect = state.softwarePhotoAspect
         val balanced = state.computationalPhoto
         val cropZoom = state.imageZoomScale
-        val edited = cropZoom > 1f || balanced || square || gradeMatrix != null || portraitStrength != null ||
+        val edited = cropZoom > 1f || balanced || cropAspect != null || gradeMatrix != null || portraitStrength != null ||
             (photoConfig != null && !photoConfig.isNeutral)
         val slot = photoQueue.enqueue(edited)
         if (slot == null) {
             photoTiming.rejected()
             state.toast = "Still saving. Try again in a moment."
+            completed(false)
             return
         }
-        val steady = state.steadyPhotos && state.mode == CamMode.PHOTO && !edited && !state.facingFront &&
+        val steady = !benchmark && state.steadyPhotos && state.mode == CamMode.PHOTO && !edited && !state.facingFront &&
             state.flash == FlashSetting.OFF && state.aspect == PhotoAspect.RATIO_4_3 &&
             !state.rawRequested && !state.ultraHdrActive && state.appliedExtension == ExtensionMode.NONE
-        val automaticTone = state.automaticTone && !steady && state.mode == CamMode.PHOTO && !edited &&
+        val automaticTone = !benchmark && state.automaticTone && !steady && state.mode == CamMode.PHOTO && !edited &&
             !state.rawRequested && !state.ultraHdrActive && state.appliedExtension == ExtensionMode.NONE
         val timing = PhotoTiming.Shot(when {
+            benchmark && !edited -> "30-shot benchmark · native JPEG"
             cropZoom > 1f -> "Extended digital zoom"
             balanced -> "24 MP downsampled JPEG"
             edited -> "Photo with edits"
@@ -335,12 +350,13 @@ fun CameraScreen() {
             state.ultraHdrActive -> "Ultra HDR"
             state.appliedExtension != ExtensionMode.NONE -> "OEM extension ${state.appliedExtension}"
             else -> "Native JPEG"
-        }, shutterDown.takeIf { SystemClock.elapsedRealtimeNanos() - it < 1_000_000_000L } ?: 0L)
+        }, shutterDown.takeIf { !benchmark && touchReleased > 0 && touchReleased - it in 0..999_999_999L } ?: 0L,
+            touchReleased)
         val traceId = timing.requested.toInt()
         if (state.measurePerformance) android.os.Trace.beginAsyncSection("Aperture photo to publication", traceId)
         val traced = state.measurePerformance
-        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        scope.launch {
+        if (!benchmark) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (!benchmark) scope.launch {
             captureFlash.snapTo(0.52f)
             withFrameNanos { timing.feedback = SystemClock.elapsedRealtimeNanos() }
             captureFlash.animateTo(0f, tween(115))
@@ -350,11 +366,16 @@ fun CameraScreen() {
             photoTiming.failed()
             if (traced) android.os.Trace.endAsyncSection("Aperture photo to publication", traceId)
             state.toast = message
+            completed(false)
         }
         try {
+            controller.applyZoomRatio((state.zoomRatio / state.currentSessionRatio)
+                .coerceIn(state.sessionMinZoom, state.sessionMaxZoom))
             controller.takePhoto(
-                squareCrop = square,
+                outputAspect = cropAspect,
                 cropZoom = cropZoom,
+                preserveOriginal = state.fullPhotoSource && state.preserveWideOriginal
+                    && state.aspect == PhotoAspect.RATIO_16_9,
                 gradeMatrix = gradeMatrix,
                 portraitStrength = portraitStrength,
                 portraitBackdrop = state.portraitBackdrop,
@@ -367,6 +388,7 @@ fun CameraScreen() {
                     if (traced) android.os.Trace.endAsyncSection("Aperture photo to publication", traceId)
                     lastPhotoUri = original
                     refreshThumb(original, timing)
+                    completed(true)
                     if (steady && !photoQueue.busy) {
                         controller.enqueueSteadyPhoto(original) { companion ->
                             if (state.thumbUri == original) refreshThumb(companion)
@@ -421,9 +443,20 @@ fun CameraScreen() {
             quickTakeVideoSession = false
             return
         }
+        val quickTake = state.quickTake
+        val option = state.videoRes.takeUnless { quickTake }
+        val requestedRate = state.fps.takeIf { !quickTake && it > 0 }
+        val target = RecordingTarget(
+            title = listOfNotNull("Camera ${controller.boundCameraId ?: "?"}", "CameraX",
+                if (quickTake) "QuickTake" else option?.label ?: "Auto",
+                requestedRate?.let { "$it fps" }).joinToString(" · "),
+            quality = option?.qualityName, playbackFps = requestedRate,
+            hlg = option?.dynamicRange == androidx.camera.core.DynamicRange.HLG_10_BIT
+        )
         try {
             state.videoPreparing = true
             controller.startRecording(state.micGranted, onStart = {
+                videoEvidence.opened(target)
                 if (!quickTakeStopping) {
                     state.videoPreparing = false
                     state.isRecording = true
@@ -438,6 +471,7 @@ fun CameraScreen() {
                 quickTakeStopping = false
                 if (ok && uri != null) {
                     lastVideoUri = uri
+                    scope.launch(Dispatchers.IO) { videoEvidence.checkFile(context, target, uri) }
                     refreshThumb()
                 } else if (!cancelledBeforeStart) {
                     state.toast = "Could not save the recording."
@@ -735,31 +769,25 @@ fun CameraScreen() {
         state.exposureIndex = i.coerceIn(state.exposureMin, state.exposureMax)
     }
 
+    var lastZoomInteractionMs by remember { mutableLongStateOf(0L) }
     fun updateZoom(ratio: Float) {
         if (!ratio.isFinite()) return
-        zoomAnimation?.cancel()
+        lastZoomInteractionMs = SystemClock.uptimeMillis()
         state.zoomRatio = ratio.coerceIn(state.dialMin, state.dialMax)
     }
 
     fun selectZoomStop(stop: Float) {
+        lastZoomInteractionMs = SystemClock.uptimeMillis()
         val lens = state.pickedLens(stop)
         if (lens != null && lens.cameraId != state.desiredSessionId) {
-            zoomAnimation?.cancel()
-            if (photoQueue.busy) return
+                if (photoQueue.busy) return
             state.sessionBound = false
             state.desiredSessionId = lens.cameraId
             state.currentSessionRatio = lens.ratio
             state.zoomRatio = stop
             return
         }
-        val target = stop.coerceIn(state.dialMin, state.dialMax)
-        zoomAnimation?.cancel()
-        zoomAnimation = scope.launch {
-            Animatable(ln(state.zoomRatio.coerceIn(state.dialMin, state.dialMax))).animateTo(
-                ln(target), spring(dampingRatio = 1f, stiffness = Spring.StiffnessMedium)
-            ) { state.zoomRatio = exp(value).coerceIn(state.dialMin, state.dialMax) }
-            state.zoomRatio = target.coerceIn(state.dialMin, state.dialMax)
-        }
+        updateZoom(stop)
     }
 
     fun applyZoom() {
@@ -775,14 +803,120 @@ fun CameraScreen() {
 
     LaunchedEffect(controller) {
         snapshotFlow { state.zoomRatio }.conflate().collect {
-            // Submit the latest target on the next display frame. CameraX coalesces
-            // subsequent targets while its current request is still in flight.
+            // Give the camera worker the latest dial value on a display frame.
+            // The worker paces submissions independently of CameraX acknowledgements.
             withFrameNanos { applyZoom() }
         }
     }
 
+    fun runCameraBenchmark(photos: Boolean) {
+        if (benchmarkJob != null || state.isRecording || state.videoPreparing || photoQueue.busy) return
+        state.settingsOpen = false
+        if (state.mode != CamMode.PHOTO || state.facingFront || !state.sessionBound || state.desiredSessionId != null) {
+            state.toast = "Open rear Photo on the main camera before running the benchmark."
+            return
+        }
+        if (photos && (state.flash != FlashSetting.OFF || state.aspect != PhotoAspect.RATIO_4_3 ||
+                state.appliedExtension != ExtensionMode.NONE || state.computationalPhoto ||
+                state.rawRequested || state.useMaxPhotoDetail || state.photoResolution != 12 ||
+                state.activeGrade() != null || !state.photoConfig().isNeutral || state.timerSec != 0
+            )
+        ) {
+            state.toast = "For the photo test, choose the everyday 4:3 mode and turn off flash, RAW, the timer and photo effects."
+            return
+        }
+        val view = previewView ?: return
+        val initialZoom = state.zoomRatio
+        val label = if (photos) "30-photo benchmark" else "Preview zoom sweep"
+        state.measurePerformance = true
+        benchmarkProgress = label
+        benchmarkJob = scope.launch {
+            var attempted = 0
+            var saved = 0
+            var noResponse = 0
+            val visible = mutableListOf<Long>()
+            try {
+                delay(400)
+                photoTiming.clear()
+                controller.zoomTiming.clear()
+                controller.frames.clear()
+                cameraTiming?.startSample(label)
+                if (photos) {
+                    updateZoom(1f)
+                    applyZoom()
+                    delay(550)
+                    repeat(BENCHMARK_PHOTOS) { index ->
+                        if (!cameraVisible || !state.sessionBound || state.mode != CamMode.PHOTO) return@launch
+                        benchmarkProgress = "Photo ${index + 1} / $BENCHMARK_PHOTOS"
+                        attempted++
+                        val ok = kotlinx.coroutines.withTimeoutOrNull(8_000) {
+                            suspendCancellableCoroutine { result ->
+                                doCapture(benchmark = true) { if (result.isActive) result.resume(it) }
+                            }
+                        } ?: false
+                        if (ok) saved++
+                        delay(200)
+                    }
+                } else {
+                    val targets = (listOf(state.dialMin, 1f, 2f) + state.caps.physicalLensRatios +
+                        listOf(5f, state.nativeZoomMax, state.dialMax, 1f))
+                        .map { it.coerceIn(state.dialMin, state.dialMax) }
+                        .distinct()
+                    for (target in targets + targets.asReversed().drop(1)) {
+                        if (!cameraVisible || previewView !== view || !state.sessionBound) return@launch
+                        if (kotlin.math.abs(target - state.zoomRatio) < 0.05f) continue
+                        benchmarkProgress = "Zoom to ${formatZoomValue(target)}"
+                        val reference = samplePreviewLuma(view)
+                        if (reference == null) {
+                            state.toast = "Preview sampling is unavailable on this surface."
+                            return@launch
+                        }
+                        attempted++
+                        val started = SystemClock.elapsedRealtimeNanos()
+                        updateZoom(target)
+                        applyZoom()
+                        val changed = kotlinx.coroutines.withTimeoutOrNull(2_200) {
+                            var detected: Long? = null
+                            while (detected == null) {
+                                delay(32)
+                                val current = samplePreviewLuma(view)
+                                if (current != null && previewMeanDifference(reference, current) >= PREVIEW_CHANGE_THRESHOLD) {
+                                    detected = SystemClock.elapsedRealtimeNanos() - started
+                                }
+                            }
+                            detected
+                        }
+                        if (changed == null) noResponse++ else visible += changed
+                        delay(300)
+                    }
+                }
+            } finally {
+                if (cameraVisible && state.mode == CamMode.PHOTO) {
+                    updateZoom(initialZoom)
+                    applyZoom()
+                }
+                benchmarkSummary = buildString {
+                    appendLine(label)
+                    if (photos) appendLine("  Attempts: $attempted · Saved to Gallery: $saved")
+                    else {
+                        appendLine("  Stationary-scene steps: $attempted · No threshold response within 2.2 s: $noResponse")
+                        appendTiming("Input to first sampled preview pixel change", visible)
+                        appendLine("  Uses 48 × 32 viewfinder samples at roughly 32 ms intervals. Movement and auto exposure can affect detection.")
+                    }
+                }.trimEnd()
+                benchmarkProgress = null
+                benchmarkJob = null
+                if (photos && saved > 0) refreshThumb(lastPhotoUri)
+            }
+        }
+    }
+
+    LaunchedEffect(cameraVisible) {
+        if (!cameraVisible) benchmarkJob?.cancel()
+    }
+
     fun selectMode(m: CamMode) {
-        if (state.isRecording || state.videoPreparing || state.timelapseRunning ||
+        if (benchmarkJob != null || state.isRecording || state.videoPreparing || state.timelapseRunning ||
             state.panoSweeping || photoQueue.busy || m == state.mode
         ) return
         // Unavailable modes render dimmed in the carousel; selecting is a no-op.
@@ -820,6 +954,7 @@ fun CameraScreen() {
         onShutterPress = { shutterDown = SystemClock.elapsedRealtimeNanos() },
         onShutterTap = {
             when {
+                benchmarkJob != null -> benchmarkJob?.cancel()
                 state.videoPreparing -> Unit
                 state.timelapseRunning -> stopTimelapse()
                 state.isRecording ->
@@ -839,14 +974,16 @@ fun CameraScreen() {
                 else -> {
                     if (state.countdown != null) state.countdown = null
                     else if (state.timerSec > 0) state.countdown = state.timerSec
-                    else doCapture()
+                    else doCapture(touchReleased = SystemClock.elapsedRealtimeNanos())
                 }
             }
         },
         onShutterHoldStart = {
-            if (state.mode == CamMode.PHOTO && state.sessionBound && !state.isRecording &&
+            if (benchmarkJob == null && state.mode == CamMode.PHOTO && state.sessionBound && !state.isRecording &&
                 !state.videoPreparing && (controller.videoReady || !photoQueue.busy) && state.countdown == null
             ) {
+                updateZoom(state.zoomRatio.coerceAtMost(state.nativeZoomMax))
+                if (controller.videoReady) applyZoom()
                 state.quickTake = true
                 state.quickTakeLocked = false
                 if (controller.videoReady) {
@@ -864,7 +1001,7 @@ fun CameraScreen() {
             }
         },
         onFlip = {
-            if (!state.isRecording && !state.videoPreparing && !photoQueue.busy) {
+            if (benchmarkJob == null && !state.isRecording && !state.videoPreparing && !photoQueue.busy) {
                 if (state.panoSweeping) cancelPano()
                 if (state.timelapseRunning) stopTimelapse()
                 state.facingFront = !state.facingFront
@@ -881,8 +1018,8 @@ fun CameraScreen() {
                 state.countdown = null
             }
         },
-        onZoomTo = ::selectZoomStop,
-        onZoomDial = ::updateZoom,
+        onZoomTo = { if (benchmarkJob == null) selectZoomStop(it) },
+        onZoomDial = { if (benchmarkJob == null) updateZoom(it) },
         onDialShow = { state.dialVisible = true },
         onFlash = { f ->
             if (!photoQueue.busy) {
@@ -972,9 +1109,9 @@ fun CameraScreen() {
             if (state.mode == CamMode.PHOTO && !photoQueue.busy && !state.isRecording && !state.videoPreparing &&
                 (megapixels == 12 || state.photoFormats.sizeFor(megapixels) != null)
             ) {
+                rejectedPhotoProfile = null
                 state.photoResolution = megapixels
                 state.maxPhotoDetail = false
-                state.aspect = PhotoAspect.RATIO_4_3
                 if (megapixels != 12) {
                     state.rawRequested = false
                     state.hdrOn = false
@@ -989,7 +1126,6 @@ fun CameraScreen() {
             if (!photoQueue.busy && !state.isRecording && !state.videoPreparing && state.rawAvailable &&
                 state.uneditedPhoto && state.mode == CamMode.PHOTO) {
                 state.rawRequested = !state.rawRequested
-                if (state.rawRequested) state.photoResolution = 12
             }
         },
         onToggleMaxDetail = {
@@ -1026,12 +1162,14 @@ fun CameraScreen() {
             val rejectedEightK = rejectedEightKCameraIds
             val rejectedHighSpeed = rejectedHighSpeedIds
             val firstPreview = firstPreviewMs
+            val benchmarkResult = benchmarkSummary
             val zoomTimings = controller.zoomTiming.report()
             val photoFormats = state.photoFormats
             val clip = lastVideoUri
             val timing = cameraTiming
             val photoTimings = photoTiming.report()
             val frameTimings = controller.frames.report()
+            val openableCameraIds = state.cameraXIds.toList()
             val lastPhoto = lastPhotoUri
             val fastShutterAvailable = state.fastShutterAvailable
             scope.launch {
@@ -1044,12 +1182,15 @@ fun CameraScreen() {
                         appendLine(cameraReport(context, cameraId, freshFormats?.options ?: formats,
                             listOfNotNull(freshFormats?.eightKStatus ?: status, nativeFailure).joinToString("\n"), clip))
                         appendLine()
+                        appendLine(videoEvidence.report())
+                        appendLine("CameraX selectable camera IDs: ${openableCameraIds.joinToString()}")
                         appendLine("CameraX reports zero-shutter-lag: $fastShutterAvailable")
                         appendLine("Public JPEG everyday size: ${photoFormats.everyday ?: "none reported"}")
                         appendLine("Native 24 MP: ${photoFormats.native24 ?: "unavailable"}; 24 MP downsample source: ${photoFormats.balancedSource ?: "unavailable"}")
                         appendLine("Native 50 MP: ${photoFormats.native50 ?: "unavailable"}")
                         appendLine("Camera2 maximum sensor-mode JPEG: ${photoFormats.maximumSensorJpeg.joinToString().ifEmpty { "none reported" }}")
                         firstPreview?.let { appendLine("Camera screen to CameraX preview streaming notification: $it ms") }
+                        benchmarkResult?.let { appendLine(it) }
                         appendLine(photoTimings)
                         appendLine(frameTimings)
                         zoomTimings?.let { appendLine(it) }
@@ -1085,18 +1226,25 @@ fun CameraScreen() {
         try {
             val provider = controller.initProvider()
             state.capsReady = true
-            val backId = controller.cameraInfo(false, null)?.camera2Id()
-            launch { state.caps = withContext(Dispatchers.Default) { computeCaps(context, backId) } }
-            launch { state.softwarePortraitAvailable = withContext(Dispatchers.Default) { PortraitFallback.available } }
-            launch {
-                controller.initExtensions(provider)
-                extensionsReady = true
-            }
-            refreshThumb()
+            state.cameraXIds = provider.availableCameraInfos.mapNotNull { runCatching { it.camera2Id() }.getOrNull() }.toSet()
         } catch (error: Exception) {
             if (error is kotlinx.coroutines.CancellationException) throw error
             state.bindError = "Camera is unavailable on this device"
         }
+    }
+
+    val runSecondaryInitialization = state.capsReady && (firstPreviewMs != null || state.mode != CamMode.PHOTO)
+    LaunchedEffect(runSecondaryInitialization) {
+        val provider = controller.provider ?: return@LaunchedEffect
+        if (!runSecondaryInitialization) return@LaunchedEffect
+        val backId = controller.cameraInfo(false, null)?.camera2Id()
+        launch { state.caps = withContext(Dispatchers.Default) { computeCaps(context, backId) } }
+        launch { state.softwarePortraitAvailable = withContext(Dispatchers.Default) { PortraitFallback.available } }
+        launch {
+            controller.initExtensions(provider)
+            extensionsReady = true
+        }
+        refreshThumb()
     }
 
     LaunchedEffect(cameraKey, state.capsReady) {
@@ -1146,7 +1294,7 @@ fun CameraScreen() {
         probedVideoKey = videoProbeKey
     }
 
-    LaunchedEffect(state.mode, state.hdrVideo, videoFormatsReady) {
+    LaunchedEffect(state.mode, state.hdrVideo, state.advancedVideoSizes, videoFormatsReady) {
         if (videoFormatsReady && state.mode.recordsVideo) {
             state.chooseVideoFormat(if (state.mode == CamMode.VIDEO) state.savedQualityName else state.videoRes?.qualityName)
         }
@@ -1210,6 +1358,12 @@ fun CameraScreen() {
         state.sessionMinZoom = 1f
         state.sessionMaxZoom = profile.maxZoom
         updateZoom(state.zoomRatio)
+        val slowMotion = profile.highSpeedPreviewRate != null
+        val target = RecordingTarget(
+            "Camera ${profile.cameraId} · Camera2 · ${profile.size} · ${profile.fps} fps requested capture",
+            if (slowMotion) "Slow motion" else EIGHT_K_QUALITY,
+            if (slowMotion) 30 else profile.fps, false, profile.size.width, profile.size.height
+        )
         val recorder = NativeVideoRecorder(
             context, profile, texture,
             onReady = {
@@ -1218,6 +1372,7 @@ fun CameraScreen() {
                 if (it) applyZoom()
             },
             onStarted = {
+                videoEvidence.opened(target)
                 state.videoPreparing = false
                 state.isRecording = true
                 state.recordSeconds = 0
@@ -1227,6 +1382,7 @@ fun CameraScreen() {
                 state.isRecording = false
                 if (uri != null) {
                     lastVideoUri = uri
+                    scope.launch(Dispatchers.IO) { videoEvidence.checkFile(context, target, uri) }
                     refreshThumb()
                 }
                 else state.toast = "Could not save the clip. Try a longer recording or another format."
@@ -1255,9 +1411,14 @@ fun CameraScreen() {
 
     // ------------------------------------------------------------ bind
     val useRaw = state.mode == CamMode.PHOTO && state.rawRequested && state.rawAvailable && state.uneditedPhoto
+    val photoProfileKey = Triple(cameraKey, state.photoResolution, state.aspect)
     val requestedPhotoSize = if (state.mode == CamMode.PHOTO && state.photoResolution != 12 &&
-        state.uneditedPhoto && state.aspect == PhotoAspect.RATIO_4_3 && !useRaw && !quickTakeVideoSession
+        state.activeGrade() == null && state.photoConfig().isNeutral && !useRaw && !quickTakeVideoSession &&
+        rejectedPhotoProfile != photoProfileKey
     ) state.photoFormats.sizeFor(state.photoResolution) else null
+    val fullPhotoSource = state.mode == CamMode.PHOTO && !quickTakeVideoSession && !useRaw &&
+        state.extensionMode == ExtensionMode.NONE && state.aspect == PhotoAspect.RATIO_16_9 &&
+        (state.preserveWideOriginal || requestedPhotoSize != null)
     val extMode = if (useRaw || requestedPhotoSize != null) ExtensionMode.NONE else state.extensionMode
     val quality = state.videoRes?.qualityName?.takeIf { state.mode == CamMode.VIDEO }
     val requestedFps = if (state.mode == CamMode.VIDEO) state.fps else 30
@@ -1267,14 +1428,14 @@ fun CameraScreen() {
     val useHardwareStabilization = state.mode != CamMode.VIDEO || state.stabilizeVideo
     val prefersSteadyJpeg = state.steadyPhotos && !state.facingFront && state.flash == FlashSetting.OFF &&
         state.aspect == PhotoAspect.RATIO_4_3
-    val preferUltraHdr = state.mode == CamMode.PHOTO && state.uneditedPhoto && !prefersSteadyJpeg
+    val preferUltraHdr = state.mode == CamMode.PHOTO && state.uneditedPhoto && !prefersSteadyJpeg && !fullPhotoSource
     val requestFastShutter = state.fastShutter && state.mode == CamMode.PHOTO &&
         state.uneditedPhoto && !useRaw && !state.useMaxPhotoDetail &&
         !quickTakeVideoSession && extMode == ExtensionMode.NONE && requestedPhotoSize == null
     val requestZsl = requestFastShutter && state.fastShutterAvailable && state.flash == FlashSetting.OFF
     val bindKey = listOf(
-        cameraKey, state.mode, quickTakeVideoSession, extMode, state.aspect, state.useMaxPhotoDetail,
-        preferUltraHdr, useRaw, requestFastShutter, requestZsl, requestedPhotoSize, quality, requestedFps, videoBitrate, useHardwareStabilization, state.eisActive, state.eisFailed
+        cameraKey, state.mode, quickTakeVideoSession, state.quickTakePrewarm, extMode, state.aspect, state.useMaxPhotoDetail,
+        preferUltraHdr, useRaw, requestFastShutter, requestZsl, requestedPhotoSize, fullPhotoSource, quality, requestedFps, videoBitrate, useHardwareStabilization, state.eisActive, state.eisFailed
     )
     val readyToBind = !state.mode.recordsVideo && state.mode != CamMode.TIME_LAPSE || videoFormatsReady
     LaunchedEffect(bindKey, previewView, probedCameraKey, readyToBind, nativeRecorder, selectedNativeProfile, eisReleasing) {
@@ -1297,19 +1458,23 @@ fun CameraScreen() {
             if (quickTakeVideoSession) 0 else requestedFps,
             raw = useRaw && !quickTakeVideoSession,
             quickTakeOnly = quickTakeVideoSession,
+            quickTakePrewarm = state.quickTakePrewarm,
             videoBitrate = videoBitrate,
             useHardwareStabilization = useHardwareStabilization,
             requestFastShutter = requestFastShutter,
             requestZsl = requestZsl,
-            everydayPhotoSize = state.photoFormats.everyday.takeIf { state.mode == CamMode.PHOTO },
-            photoSize = requestedPhotoSize
+            everydayPhotoSize = if (state.mode == CamMode.PHOTO) {
+                if (state.aspect == PhotoAspect.RATIO_16_9 && !fullPhotoSource) state.photoFormats.everydayWide
+                else state.photoFormats.everyday
+            } else null,
+            photoSize = requestedPhotoSize,
+            useFullPhotoSource = fullPhotoSource
         )
         state.sessionBound = ok
         if (!ok) {
             if (requestedPhotoSize != null) {
-                state.photoResolution = 12
-                state.persistAll()
-                state.toast = "The camera rejected the selected photo size. Using everyday capture."
+                rejectedPhotoProfile = photoProfileKey
+                state.toast = "The camera rejected the selected stream. This session uses everyday capture."
                 return@LaunchedEffect
             }
             if (useRaw && !quickTakeVideoSession) {
@@ -1332,6 +1497,9 @@ fun CameraScreen() {
         }
         state.bindError = null
         state.boundPhotoSize = controller.photoCaptureSize()
+        state.fullPhotoSource = fullPhotoSource && state.boundPhotoSize?.let {
+            kotlin.math.abs(maxOf(it.width, it.height).toDouble() / minOf(it.width, it.height) - 4.0 / 3.0) < 0.035
+        } == true
         state.appliedExtension = controller.activeExtensionMode
         state.ultraHdrActive = controller.ultraHdrPhotoEnabled
         state.fastShutterActive = controller.fastShutterActive
@@ -1352,13 +1520,13 @@ fun CameraScreen() {
             state.exposureMax = hi
             state.exposureStep = step
             state.exposureIndex = state.exposureIndex.coerceIn(lo, hi)
-            controller.setExposure(state.exposureIndex)
+            if (state.exposureIndex != 0) controller.setExposure(state.exposureIndex)
         } ?: run {
             state.exposureMin = 0
             state.exposureMax = 0
         }
         controller.setFlashMode(state.flash)
-        controller.setTorch(state.mode == CamMode.VIDEO && state.videoTorch)
+        if (state.mode == CamMode.VIDEO && state.videoTorch) controller.setTorch(true)
         applyZoom()
         if (quickTakeVideoSession && state.quickTake) {
             state.videoPreparing = false
@@ -1695,7 +1863,7 @@ fun CameraScreen() {
     } else null
     val gradedPreview = activeGradeMatrix != null && Build.VERSION.SDK_INT >= 31
     val useTexturePreview = gradedPreview || eisWanted || state.eisActive || state.supportsExtendedPhotoZoom
-    val letterboxedMode = state.mode == CamMode.PHOTO || state.mode == CamMode.PORTRAIT ||
+    val letterboxedMode = state.mode == CamMode.PHOTO && !state.quickTake || state.mode == CamMode.PORTRAIT ||
         state.mode == CamMode.TIME_LAPSE
     // Preview region: everything above the solid-black control strip
     // (strip content height + this device's navigation-bar inset). The
@@ -1719,7 +1887,7 @@ fun CameraScreen() {
             }
         }
     }
-    val pinchZoom by rememberUpdatedState(::updateZoom)
+    val pinchZoom by rememberUpdatedState<(Float) -> Unit>({ if (benchmarkJob == null) updateZoom(it) })
     BoxWithConstraints(
         Modifier.fillMaxSize().background(Color.Black).pointerInput(state) {
             awaitEachGesture {
@@ -2039,7 +2207,8 @@ fun CameraScreen() {
             previewView, state.liveGlass && cameraVisible && state.sessionBound && !state.isRecording &&
                 !state.videoPreparing && !state.isNativeVideo && !eisWanted && !state.settingsOpen &&
                 !state.panoSweeping && !state.timelapseRunning,
-            zooming = state.pinchActive || state.zoomDialDragging || state.quickTake || photoQueue.busy
+            zooming = benchmarkJob != null || state.pinchActive || state.zoomDialDragging || state.quickTake || photoQueue.busy,
+            lastZoomInteractionMs = lastZoomInteractionMs
         )
         androidx.compose.runtime.CompositionLocalProvider(LocalPreviewGlass provides glassFrame) {
             Controls26(state, actions)
@@ -2059,8 +2228,17 @@ fun CameraScreen() {
         // In-app Settings & Info (credits / license / developer).
         if (state.settingsOpen) {
             CameraSettingsScreen(
-                state, onBack = { state.settingsOpen = false }, onCopyReport = actions.onCopyCameraReport
+                state, onBack = { state.settingsOpen = false }, onCopyReport = actions.onCopyCameraReport,
+                onPhotoBenchmark = { runCameraBenchmark(photos = true) },
+                onZoomBenchmark = { runCameraBenchmark(photos = false) }
             )
+        }
+
+        benchmarkProgress?.let { progress ->
+            Text("$progress · Tap to stop", color = Color.White, fontSize = 12.sp,
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 60.dp)
+                    .clip(RoundedCornerShape(18.dp)).background(Color(0xCC221F1B))
+                    .clickable { benchmarkJob?.cancel() }.padding(horizontal = 13.dp, vertical = 9.dp))
         }
 
         // Countdown.

@@ -110,7 +110,7 @@ fun Controls26(state: CameraState, actions: CameraActions) {
             // the zoom row rides the preview's bottom edge (iOS-style).
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
                 // Anchor controls to the visible scene so glass can sample a real backdrop.
-                val letterboxedMode = state.mode == CamMode.PHOTO ||
+                val letterboxedMode = state.mode == CamMode.PHOTO && !state.quickTake ||
                     state.mode == CamMode.PORTRAIT || state.mode == CamMode.TIME_LAPSE
                 val previewArea = previewAreaDp(
                     aspect = state.aspect,
@@ -168,12 +168,7 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                                     state.appliedExtension == androidx.camera.extensions.ExtensionMode.HDR -> "HDR"
                                     else -> null
                                 }
-                                val measured = state.boundPhotoSize
-                                val resolutionLabel = if (state.sessionBound && state.computationalPhoto) {
-                                    "24 MP"
-                                } else if (state.sessionBound && measured != null) {
-                                    "${(measured.width.toLong() * measured.height / 1e6).roundToInt()} MP"
-                                } else "Photo"
+                                val resolutionLabel = if (state.sessionBound) "${state.photoResolution} MP mode" else "Photo"
                                 GlassPill(
                                     Modifier.height(42.dp).clickable { actions.onOpenSheet(SheetKind.PHOTO_RESOLUTION) },
                                     hPad = 12.dp

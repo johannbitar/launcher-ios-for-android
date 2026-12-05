@@ -15,7 +15,8 @@ data class PhotoFormats(
     val native24: Size? = null,
     val native50: Size? = null,
     val balancedSource: Size? = null,
-    val maximumSensorJpeg: List<Size> = emptyList()
+    val maximumSensorJpeg: List<Size> = emptyList(),
+    val everydayWide: Size? = null
 ) {
     fun sizeFor(megapixels: Int): Size? = when (megapixels) {
         24 -> native24 ?: balancedSource
@@ -49,7 +50,10 @@ internal fun nativePhotoFormats(
                     pixels(it) in 26_000_000L..64_000_000L
             }
             .minByOrNull(::pixels) else null,
-        maximumSensorJpeg = maximumSensorJpeg
+        maximumSensorJpeg = maximumSensorJpeg,
+        everydayWide = normalJpeg.filter {
+            it.height > 0 && kotlin.math.abs(it.width.toDouble() / it.height - 16.0 / 9.0) < 0.035
+        }.maxByOrNull(::pixels)
     )
 }
 

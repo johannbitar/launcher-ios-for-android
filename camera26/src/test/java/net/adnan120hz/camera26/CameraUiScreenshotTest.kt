@@ -326,6 +326,18 @@ class CameraUiScreenshotTest {
         paparazzi.snapshot { Harness(state) }
     }
 
+    @Test fun expandedVideoFormats() {
+        val state = baseState(paparazzi.context).apply {
+            mode = CamMode.VIDEO
+            advancedVideoSizes = true
+            videoResOptions = videoResOptions.filter { it.qualityName != EIGHT_K_QUALITY } +
+                VideoResOption("SD", "SD", listOf(24, 30))
+            selectVideoFormat(videoResOptions.first())
+            sheet = SheetKind.RESOLUTION
+        }
+        paparazzi.snapshot { Harness(state) }
+    }
+
     @Test fun frameRatePicker() {
         val state = baseState(paparazzi.context).apply {
             mode = CamMode.VIDEO
@@ -435,6 +447,22 @@ class CameraUiScreenshotTest {
             photoFormats = PhotoFormats(boundPhotoSize)
             sessionBound = true
         }
+        paparazzi.snapshot { Harness(state) }
+    }
+
+    @Test
+    fun widePhotoKeepsCapturePreference() {
+        val state = baseState(paparazzi.context).apply {
+            sheet = SheetKind.PHOTO_RESOLUTION
+            photoResolution = 12
+            aspect = PhotoAspect.RATIO_16_9
+            fullPhotoSource = true
+            boundPhotoSize = android.util.Size(4080, 3060)
+            photoFormats = PhotoFormats(boundPhotoSize)
+            sessionBound = true
+        }
+        org.junit.Assert.assertEquals(12, state.photoResolution)
+        org.junit.Assert.assertEquals(CropSize(4080, 2295), state.estimatedPhotoDimensions())
         paparazzi.snapshot { Harness(state) }
     }
 

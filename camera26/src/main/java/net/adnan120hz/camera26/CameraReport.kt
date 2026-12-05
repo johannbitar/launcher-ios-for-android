@@ -30,7 +30,7 @@ internal fun cameraReport(
     appendLine("${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} · ${Build.DISPLAY}")
     appendLine("Selected camera: ${activeId ?: "unknown"}")
     appendLine(eightKStatus)
-    appendLine("Offered formats for the selected camera")
+    appendLine("Declared recording candidates for the selected camera")
     for (format in formats) {
         val rates = format.frameRates.joinToString { if (it == 0) "profile default" else "$it fps" }
         appendLine("  ${format.label}: $rates")
@@ -57,6 +57,8 @@ internal fun cameraReport(
             }
             val abilities = c[Keys.REQUEST_AVAILABLE_CAPABILITIES] ?: intArrayOf()
             appendLine("  $facing · focal lengths ${c[Keys.LENS_INFO_AVAILABLE_FOCAL_LENGTHS]?.joinToString()} mm")
+            val equivalentFocal = eqFocalMm(c)
+            if (equivalentFocal > 0f) appendLine(String.format(Locale.US, "  Horizontal 35 mm equivalent: %.1f mm", equivalentFocal))
             appendLine("  Physical members: ${c.physicalCameraIds.joinToString().ifEmpty { "none reported" }}")
             appendLine("  Sensor pixels: ${c[Keys.SENSOR_INFO_PIXEL_ARRAY_SIZE]}")
             if (Build.VERSION.SDK_INT >= 31) {
@@ -127,7 +129,9 @@ private fun StringBuilder.appendStreams(label: String, map: StreamConfigurationM
     }
 }
 
-private fun inspectClip(context: Context, uri: Uri): String {
+internal fun inspectClip(
+    context: Context, uri: Uri, onVideo: ((VideoFileEvidence) -> Unit)? = null
+): String {
     val extractor = MediaExtractor()
     return try {
         extractor.setDataSource(context, uri, null)
@@ -167,8 +171,13 @@ private fun inspectClip(context: Context, uri: Uri): String {
                 }
                 extractor.unselectTrack(i)
                 val ordered = times.distinct().sorted()
-                if (ordered.size >= 2) {
-                    val fps = (ordered.size - 1) * 1e6 / (ordered.last() - ordered.first())
+                val fps = if (ordered.size >= 2) (ordered.size - 1) * 1e6 / (ordered.last() - ordered.first()) else null
+                onVideo?.invoke(VideoFileEvidence(
+                    format.getInteger(MediaFormat.KEY_WIDTH), format.getInteger(MediaFormat.KEY_HEIGHT),
+                    mime, if (format.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) format.getInteger(MediaFormat.KEY_COLOR_TRANSFER) else null,
+                    fps, ordered.size
+                ))
+                if (fps != null) {
                     val megabits = payloadBytes * 8.0 * fps / ordered.size / 1e6
                     val worstGap = ordered.zipWithNext { first, next -> (next - first) / 1000.0 }.max()
                     appendLine(String.format(Locale.US, "  Sampled %.2f fps, %.2f Mb/s, largest frame interval %.2f ms (%d frames)", fps, megabits, worstGap, ordered.size))

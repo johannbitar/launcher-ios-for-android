@@ -38,7 +38,13 @@ private val SettingsCard = Color(0xFF1C1C1F)
  * Capture settings, build information, and third-party notices.
  */
 @Composable
-fun CameraSettingsScreen(state: CameraState, onBack: () -> Unit, onCopyReport: () -> Unit = {}) {
+fun CameraSettingsScreen(
+    state: CameraState,
+    onBack: () -> Unit,
+    onCopyReport: () -> Unit = {},
+    onPhotoBenchmark: () -> Unit = {},
+    onZoomBenchmark: () -> Unit = {}
+) {
     val context = LocalContext.current
     var showLicenses by remember { mutableStateOf(false) }
     val versionName = remember {
@@ -114,6 +120,28 @@ fun CameraSettingsScreen(state: CameraState, onBack: () -> Unit, onCopyReport: (
                     state.persistAll()
                 }
                 CameraSettingSwitch(
+                    "Prewarm QuickTake", "Prepare video alongside Photo. Off gives the still camera a lighter startup.",
+                    state.quickTakePrewarm
+                ) {
+                    state.quickTakePrewarm = it
+                    state.persistAll()
+                }
+                CameraSettingSwitch(
+                    "Keep the 4:3 original", "For a cropped JPEG, save the full sensor frame alongside the crop when available.",
+                    state.preserveWideOriginal
+                ) {
+                    state.preserveWideOriginal = it
+                    state.persistAll()
+                }
+                if (state.dedicatedTeleAvailable) CameraSettingSwitch(
+                    "Dedicated telephoto preset",
+                    "Open the separately available telephoto for its Photo preset. Pinch and recording use the active session.",
+                    state.preferDedicatedTele
+                ) {
+                    state.preferDedicatedTele = it
+                    state.persistAll()
+                }
+                CameraSettingSwitch(
                     "Steady-scene noise reduction",
                     "Save a separate two-frame JPEG when alignment succeeds. In Photo, turn off flash and use 4:3 on the rear camera.",
                     state.steadyPhotos
@@ -140,10 +168,19 @@ fun CameraSettingsScreen(state: CameraState, onBack: () -> Unit, onCopyReport: (
             val canHdr = state.videoResOptions.any { it.dynamicRange != androidx.camera.core.DynamicRange.SDR }
             val canStabilize = state.caps.videoStabilization || state.hardwareVideoStabilization
             val canRaiseBitrate = state.videoResOptions.any { it.detailBitrate != null }
-            if (canHdr || canStabilize || canRaiseBitrate) {
+            val canUseLegacySizes = state.videoResOptions.any { it.qualityName in listOf("HD", "SD") }
+            if (canHdr || canStabilize || canRaiseBitrate || canUseLegacySizes) {
                 Spacer(Modifier.height(16.dp))
                 SettingsSectionTitle("VIDEO")
                 SettingsCardBox {
+                    if (canUseLegacySizes) CameraSettingSwitch(
+                        "Advanced video sizes",
+                        "Show supported 720p and standard-definition sizes in Video.",
+                        state.advancedVideoSizes
+                    ) {
+                        state.advancedVideoSizes = it
+                        state.persistAll()
+                    }
                     if (canHdr) CameraSettingSwitch(
                         "HDR video", "Use the available 10-bit profile for the selected resolution.", state.hdrVideo
                     ) {
@@ -164,6 +201,12 @@ fun CameraSettingsScreen(state: CameraState, onBack: () -> Unit, onCopyReport: (
                         state.persistAll()
                     }
                 }
+            }
+            Spacer(Modifier.height(16.dp))
+            SettingsSectionTitle("DIAGNOSTICS")
+            SettingsCardBox {
+                SettingsLinkRow("30-photo benchmark", "Saves JPEGs", onPhotoBenchmark)
+                SettingsLinkRow("Preview zoom sweep", "Use a static scene", onZoomBenchmark)
             }
             Text(
                 "Copy camera and timing report",

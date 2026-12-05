@@ -148,11 +148,35 @@ class CameraState(context: Context) {
     var fastShutterActive by mutableStateOf(false)
     var lowLatencyPhoto by mutableStateOf(false)
     var computationalPhoto by mutableStateOf(false)
+    var quickTakePrewarm by mutableStateOf(prefs?.getBoolean("prewarm_quick_take", false) ?: false)
+    var preserveWideOriginal by mutableStateOf(prefs?.getBoolean("preserve_wide_original", false) ?: false)
+    var preferDedicatedTele by mutableStateOf(prefs?.getBoolean("dedicated_tele_photo", false) ?: false)
+    var cameraXIds by mutableStateOf<Set<String>>(emptySet())
+    val dedicatedTeleAvailable: Boolean
+        get() = caps.backSessions.any { it.cameraId in cameraXIds && it.ratio in 1.8f..4.5f }
     var steadyPhotos by mutableStateOf(prefs?.getBoolean("steady_photos", false) ?: false)
     var automaticTone by mutableStateOf(prefs?.getBoolean("automatic_tone", false) ?: false)
     var photoFormats by mutableStateOf(PhotoFormats())
     var photoResolution by mutableStateOf(prefs?.getInt("photo_resolution", 12) ?: 12)
     var boundPhotoSize by mutableStateOf<android.util.Size?>(null)
+    var fullPhotoSource by mutableStateOf(false)
+    internal val softwarePhotoAspect: PhotoAspect?
+        get() {
+            val bound = boundPhotoSize
+            val nativeRatio = bound?.let { maxOf(it.width, it.height).toDouble() / minOf(it.width, it.height) }
+            return when {
+                mode != CamMode.PHOTO && mode != CamMode.PORTRAIT -> null
+                rawRequested && mode == CamMode.PHOTO && rawAvailable && uneditedPhoto -> null
+                aspect == PhotoAspect.SQUARE -> PhotoAspect.SQUARE
+                aspect == PhotoAspect.RATIO_16_9 && (fullPhotoSource ||
+                    nativeRatio != null && kotlin.math.abs(nativeRatio - 16.0 / 9.0) >= 0.035) -> PhotoAspect.RATIO_16_9
+                else -> null
+            }
+        }
+    internal fun estimatedPhotoDimensions(): CropSize? {
+        val source = if (computationalPhoto) photoFormats.outputSizeFor(24) ?: boundPhotoSize else boundPhotoSize
+        return source?.let { photoCropSize(it.width, it.height, softwarePhotoAspect, imageZoomScale) }
+    }
     var rawAvailable by mutableStateOf(false)
     var rawRequested by mutableStateOf(false)
     var pinchActive by mutableStateOf(false)
@@ -163,6 +187,7 @@ class CameraState(context: Context) {
     var thumbBitmap by mutableStateOf<Bitmap?>(null)
     var thumbUri by mutableStateOf<Uri?>(null)
 
+    var advancedVideoSizes by mutableStateOf(prefs?.getBoolean("advanced_video_sizes", false) ?: false)
     var hdrVideo by mutableStateOf(prefs?.getBoolean("video_hdr", false) ?: false)
     var stabilizeVideo by mutableStateOf(prefs?.getBoolean("video_stabilization", true) ?: true)
     var detailVideo by mutableStateOf(prefs?.getBoolean("detail_video", false) ?: false)
@@ -179,12 +204,8 @@ class CameraState(context: Context) {
     val isNativeVideo: Boolean get() = mode.recordsVideo && isNativeVideoQuality(videoRes?.qualityName)
     var timeLapseQuality by mutableStateOf(prefs?.getString("timelapse_quality", "FHD"))
     val ordinaryVideoFormats: List<VideoResOption>
-        get() = listOf("UHD", "FHD").mapNotNull { size ->
-            val hdr = if (hdrVideo) videoResOptions.firstOrNull {
-                it.qualityName.startsWith("${size}_") && it.dynamicRange != DynamicRange.SDR
-            } else null
-            hdr ?: videoResOptions.firstOrNull { it.qualityName == size }
-        }.ifEmpty { videoResOptions.filter { it.qualityName == "HD" } }
+        get() = standardVideoOptions(videoResOptions, hdrVideo, advancedVideoSizes)
+
     val highSpeedFormats: List<VideoResOption>
         get() = videoResOptions.filter { it.qualityName.startsWith("HIGH_SPEED_") }
 
@@ -369,7 +390,7 @@ class CameraState(context: Context) {
         val options = mutableListOf(inRange.start, 1f, 2f)
         if (!facingFront && !isNativeVideo) options += caps.physicalLensRatios
         val stops = options.filter { it in inRange }.toMutableList()
-        if (canSwitchLens) stops += caps.backSessions.map { it.ratio }
+        if (canSwitchLens) stops += caps.backSessions.filter { it.cameraId in cameraXIds }.map { it.ratio }
         // Keep the logical minimum when an adjacent standalone lens rounds to the same label.
         return stops.distinctBy { (it * 10).roundToInt() }.sorted().ifEmpty { listOf(dialMin) }
     }
@@ -378,7 +399,12 @@ class CameraState(context: Context) {
     fun pickedLens(stop: Float): LensSession? {
         if (!canSwitchLens) return null
         val logical = LensSession(null, 1f, caps.baseEqMm, "1×")
-        val separate = caps.backSessions.firstOrNull { kotlin.math.abs(it.ratio - stop) < 0.015f }
+        val separate = caps.backSessions.firstOrNull {
+            it.cameraId in cameraXIds && kotlin.math.abs(it.ratio - stop) < 0.025f
+        }
+        if (mode == CamMode.PHOTO && preferDedicatedTele && separate != null && separate.ratio in 1.8f..4.5f) {
+            return separate
+        }
         val servedByLogical = stop in caps.logicalMinZoomRatio..caps.logicalMaxZoomRatio
         return if (servedByLogical) logical else separate
     }
@@ -401,9 +427,13 @@ class CameraState(context: Context) {
             .putBoolean("live_glass", liveGlass)
             .putBoolean("fast_shutter", fastShutter)
             .putInt("photo_resolution", photoResolution)
+            .putBoolean("prewarm_quick_take", quickTakePrewarm)
+            .putBoolean("preserve_wide_original", preserveWideOriginal)
+            .putBoolean("dedicated_tele_photo", preferDedicatedTele)
             .putBoolean("steady_photos", steadyPhotos)
             .putBoolean("automatic_tone", automaticTone)
             .putBoolean("video_hdr", hdrVideo)
+            .putBoolean("advanced_video_sizes", advancedVideoSizes)
             .putBoolean("video_stabilization", stabilizeVideo)
             .putBoolean("detail_video", detailVideo)
             .putInt("fps", fps)

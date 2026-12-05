@@ -13,6 +13,8 @@ import android.graphics.Paint
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Range
@@ -21,6 +23,7 @@ import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
+import androidx.camera.core.CameraControl
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.DynamicRange
 import androidx.camera.core.FocusMeteringAction
@@ -54,6 +57,8 @@ import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.CancellationException
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -87,11 +92,18 @@ class CameraController(private val context: Context) {
     private var videoCapture: VideoCapture<Recorder>? = null
     private var recording: Recording? = null
     private val zoomRequests = ZoomRequests()
+    private val zoomHandler = Handler(Looper.getMainLooper())
+    private var zoomSession = 0L
+    private var zoomScheduled = false
+    private var nextZoomDispatch = 0L
+    private val sendLatestZoom = Runnable { dispatchPendingZoom() }
+    private companion object { const val ZOOM_INTERVAL_MS = 33L }
     internal val zoomTiming = ZoomTiming()
     internal val frames = CameraFrames()
     private val cameraScreenStarted = SystemClock.elapsedRealtimeNanos()
 
     private val captureIo = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val captureCallbacks = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val processingExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val toneExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val toneBusy = AtomicBoolean(false)
@@ -122,6 +134,7 @@ class CameraController(private val context: Context) {
         stopRecording()
         unbindAll()
         captureIo.shutdown()
+        captureCallbacks.shutdown()
         processingExecutor.shutdown()
         toneExecutor.shutdown()
     }
@@ -139,6 +152,10 @@ class CameraController(private val context: Context) {
             provider?.unbindAll()
         } catch (e: Throwable) { /* already unbound */ }
         camera = null
+        zoomSession++
+        zoomHandler.removeCallbacks(sendLatestZoom)
+        zoomScheduled = false
+        nextZoomDispatch = 0
         zoomRequests.reset()
         frames.endSession()
         imageCapture = null
@@ -219,18 +236,20 @@ class CameraController(private val context: Context) {
         fps: Int,
         raw: Boolean = false,
         quickTakeOnly: Boolean = false,
+        quickTakePrewarm: Boolean = false,
         videoBitrate: Int? = null,
         useHardwareStabilization: Boolean = true,
         requestFastShutter: Boolean = false,
         requestZsl: Boolean = false,
         everydayPhotoSize: android.util.Size? = null,
-        photoSize: android.util.Size? = null
+        photoSize: android.util.Size? = null,
+        useFullPhotoSource: Boolean = false
     ): Boolean {
         val provider = provider ?: return false
         unbindAll()
         val base = baseSelector(front, sessionCameraId)
         val default = baseSelector(front, null)
-        val includeVideo = mode == CamMode.VIDEO || (mode == CamMode.PHOTO && !maxPhotoDetail)
+        val includeVideo = mode == CamMode.VIDEO || (mode == CamMode.PHOTO && quickTakePrewarm && !maxPhotoDetail)
         val includePhoto = mode != CamMode.VIDEO
 
         fun attempt(
@@ -248,7 +267,7 @@ class CameraController(private val context: Context) {
             if (mode == CamMode.VIDEO) fps else 0, photo, video, stabilize, ultraHdr, raw, quickTakeOnly, videoBitrate, fastShutter,
             requestFastShutter && mode == CamMode.PHOTO && extension == ExtensionMode.NONE && !raw &&
                 !maxPhotoDetail && !ultraHdr && photoSize == null,
-            everydayPhotoSize, photoSize
+            everydayPhotoSize, photoSize, useFullPhotoSource
         )
 
         if (raw || photoSize != null) return attempt(base, photo = true, video = false)
@@ -315,7 +334,8 @@ class CameraController(private val context: Context) {
         fastShutter: Boolean,
         minimizeLatency: Boolean,
         everydayPhotoSize: android.util.Size?,
-        photoSize: android.util.Size?
+        photoSize: android.util.Size?,
+        useFullPhotoSource: Boolean
     ): Boolean {
         return try {
             val ratio = if (aspect == PhotoAspect.RATIO_16_9 || !withPhoto) {
@@ -331,7 +351,11 @@ class CameraController(private val context: Context) {
                     }
                 }
                 .setResolutionSelector(
-                    ResolutionSelector.Builder().setAspectRatioStrategy(aspectStrategy).build()
+                    ResolutionSelector.Builder().setAspectRatioStrategy(aspectStrategy)
+                        .setResolutionStrategy(ResolutionStrategy(
+                            if (ratio == AspectRatio.RATIO_4_3) android.util.Size(1440, 1080) else android.util.Size(1920, 1080),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                        )).build()
                 )
                 .setTargetRotation(targetRotation)
                 .build()
@@ -339,13 +363,15 @@ class CameraController(private val context: Context) {
             val useCases = mutableListOf<UseCase>(preview)
 
             val photo = if (withPhoto) {
-                val resolutions = ResolutionSelector.Builder().setAspectRatioStrategy(aspectStrategy)
+                val sourceAspect = if (useFullPhotoSource || photoSize != null)
+                    AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY else aspectStrategy
+                val resolutions = ResolutionSelector.Builder().setAspectRatioStrategy(sourceAspect)
                 if ((maxPhotoDetail || raw) && extension == ExtensionMode.NONE) {
                     resolutions.setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
                         .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
                 }
                 if (everydayPhotoSize != null && photoSize == null && !raw && !maxPhotoDetail &&
-                    extension == ExtensionMode.NONE && aspect != PhotoAspect.RATIO_16_9
+                    extension == ExtensionMode.NONE
                 ) {
                     resolutions.setResolutionStrategy(ResolutionStrategy(
                         everydayPhotoSize, ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
@@ -403,6 +429,7 @@ class CameraController(private val context: Context) {
                 unbindAll()
                 return false
             }
+            zoomRequests.reset(camera?.cameraInfo?.zoomState?.value?.zoomRatio)
             imageCapture = photo
             videoCapture = video
             fastShutterActive = fastShutter && photo != null
@@ -457,21 +484,52 @@ class CameraController(private val context: Context) {
     }
 
     fun applyZoomRatio(ratio: Float) {
-        val active = camera ?: return
-        zoomRequests.offer(ratio)?.let { request -> submitZoom(active, request) }
+        if (camera == null) return
+        zoomRequests.offer(ratio)
+        if (!zoomRequests.hasPending || zoomScheduled) return
+        val delay = nextZoomDispatch - SystemClock.uptimeMillis()
+        if (delay <= 0) dispatchPendingZoom() else {
+            zoomScheduled = true
+            zoomHandler.postDelayed(sendLatestZoom, delay)
+        }
     }
 
-    private fun submitZoom(active: Camera, request: ZoomRequests.Request) {
+    /** Submit the pending target before the still capture enters CameraX's camera executor. */
+    private fun flushPendingZoom() {
+        zoomHandler.removeCallbacks(sendLatestZoom)
+        dispatchPendingZoom()
+    }
+
+    private fun dispatchPendingZoom() {
+        zoomScheduled = false
+        val active = camera ?: return
+        val request = zoomRequests.take() ?: return
+        val session = zoomSession
+        nextZoomDispatch = SystemClock.uptimeMillis() + ZOOM_INTERVAL_MS
         val issued = if (zoomTiming.enabled) SystemClock.elapsedRealtimeNanos() else 0L
-        val result = runCatching { active.cameraControl.setZoomRatio(request.ratio) }.getOrNull()
-        val done = Runnable {
-            if (active === camera) {
-                val applied = result != null && runCatching { result.get() }.isSuccess
-                if (issued != 0L) zoomTiming.complete(issued, applied)
-                zoomRequests.complete(request, applied)?.let { next -> submitZoom(active, next) }
-            }
+        if (issued != 0L) frames.zoomSubmitted(request.ratio, issued)
+        val future = try {
+            active.cameraControl.setZoomRatio(request.ratio)
+        } catch (_: RuntimeException) {
+            zoomRequests.retryAfterFailure(request)
+            if (issued != 0L) zoomTiming.complete(issued, ZoomOutcome.FAILED)
+            return
         }
-        if (result != null) result.addListener(done, mainExecutor) else done.run()
+        future.addListener({
+            val sameSession = session == zoomSession && active === camera
+            val outcome = try {
+                future.get()
+                if (sameSession) ZoomOutcome.APPLIED else ZoomOutcome.SESSION_CHANGED
+            } catch (error: Exception) {
+                val cause = (error as? ExecutionException)?.cause ?: error
+                classifyZoomOutcome(sameSession, zoomRequests.isSuperseded(request),
+                    cause is CameraControl.OperationCanceledException || cause is CancellationException)
+            }
+            if (sameSession && (outcome == ZoomOutcome.FAILED || outcome == ZoomOutcome.CANCELLED)) {
+                zoomRequests.retryAfterFailure(request)
+            }
+            if (issued != 0L) zoomTiming.complete(issued, outcome)
+        }, mainExecutor)
     }
 
     fun startFocus(point: MeteringPoint, lock: Boolean) {
@@ -503,8 +561,9 @@ class CameraController(private val context: Context) {
     // ------------------------------------------------------------- capture
 
     internal fun takePhoto(
-        squareCrop: Boolean,
+        outputAspect: PhotoAspect? = null,
         cropZoom: Float = 1f,
+        preserveOriginal: Boolean = false,
         gradeMatrix: FloatArray? = null,
         portraitStrength: Float? = null,
         portraitBackdrop: PortraitBackdrop = PortraitBackdrop.BLUR,
@@ -516,11 +575,12 @@ class CameraController(private val context: Context) {
         onNotice: (String) -> Unit = {}
     ) {
         val capture = imageCapture ?: run { onError("Camera is getting ready"); return }
+        flushPendingZoom()
         if (balanced) {
-            takeBalancedPhoto(capture, timing, onSaved, onError, onNotice)
+            takeBalancedPhoto(capture, outputAspect, timing, onSaved, onError, onNotice)
             return
         }
-        val needsBitmap = cropZoom > 1f || squareCrop || gradeMatrix != null || portraitStrength != null ||
+        val needsBitmap = cropZoom > 1f || outputAspect != null || gradeMatrix != null || portraitStrength != null ||
             (photoConfig != null && !photoConfig.isNeutral)
         if (!needsBitmap) {
             val output = ImageCapture.OutputFileOptions.Builder(
@@ -528,34 +588,65 @@ class CameraController(private val context: Context) {
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                 imageValues(capture.outputFormat == ImageCapture.OUTPUT_FORMAT_RAW)
             ).build()
-            capture.takePicture(output, mainExecutor, object : ImageCapture.OnImageSavedCallback {
+            timing.submitted = SystemClock.elapsedRealtimeNanos()
+            capture.takePicture(output, captureCallbacks, object : ImageCapture.OnImageSavedCallback {
                 override fun onCaptureStarted() {
                     timing.started = SystemClock.elapsedRealtimeNanos()
                 }
 
                 override fun onImageSaved(result: ImageCapture.OutputFileResults) {
-                    result.savedUri?.let(onSaved) ?: onError("Could not save the photo")
+                    timing.published = SystemClock.elapsedRealtimeNanos()
+                    mainExecutor.execute { result.savedUri?.let(onSaved) ?: onError("Could not save the photo") }
                 }
 
                 override fun onError(exception: ImageCaptureException) {
-                    onError("Could not take the photo")
+                    mainExecutor.execute { onError("Could not take the photo") }
                 }
             })
             return
         }
 
-        capture.takePicture(processingExecutor, object : ImageCapture.OnImageCapturedCallback() {
+        timing.submitted = SystemClock.elapsedRealtimeNanos()
+        capture.takePicture(captureCallbacks, object : ImageCapture.OnImageCapturedCallback() {
             override fun onCaptureStarted() {
                 timing.started = SystemClock.elapsedRealtimeNanos()
             }
 
             override fun onCaptureSuccess(image: ImageProxy) {
                 timing.imageReady = SystemClock.elapsedRealtimeNanos()
-                val bitmap = runCatching { image.use(::imageProxyToBitmap) }.getOrNull()
+                try {
+                    processingExecutor.execute { process(image) }
+                } catch (_: java.util.concurrent.RejectedExecutionException) {
+                    image.close()
+                    mainExecutor.execute { onError("Photo processing stopped") }
+                }
+            }
+
+            private fun process(image: ImageProxy) {
+                timing.processStarted = SystemClock.elapsedRealtimeNanos()
+                val crop = imageCropRect(image, outputAspect, cropZoom)
+                val rotation = image.imageInfo.rotationDegrees
+                var original: ByteArray? = null
+                val bitmap = runCatching {
+                    image.use {
+                        if (outputAspect != null || cropZoom > 1f) {
+                            val bytes = jpegBytes(it)
+                            if (preserveOriginal) original = bytes
+                            val region = bytes?.let { jpeg -> runCatching { decodeJpegCrop(jpeg, crop) }.getOrNull() }
+                            if (region != null) return@use rotateOwnedPhoto(region, rotation)
+                        }
+                        val decoded = it.toBitmap()
+                        val safe = android.graphics.Rect(0, 0, decoded.width, decoded.height).contains(crop)
+                        val cropped = if (safe) Bitmap.createBitmap(decoded, crop.left, crop.top, crop.width(), crop.height()) else decoded
+                        if (cropped !== decoded) decoded.recycle()
+                        rotateOwnedPhoto(cropped, rotation)
+                    }
+                }.getOrNull()
                 if (bitmap == null) {
                     mainExecutor.execute { onError("Could not process the photo") }
                     return
                 }
+
                 fun finish(subject: Bitmap, notice: String? = null) {
                     var owned = subject
                     fun transform(convert: (Bitmap) -> Bitmap) {
@@ -565,18 +656,12 @@ class CameraController(private val context: Context) {
                     }
                     val savedUri = try {
                         runCatching {
-                            if (cropZoom > 1f) transform { source ->
-                                val width = (source.width / cropZoom).toInt().coerceAtLeast(1)
-                                val height = (source.height / cropZoom).toInt().coerceAtLeast(1)
-                                Bitmap.createBitmap(source, (source.width - width) / 2, (source.height - height) / 2, width, height)
-                            }
-                            if (squareCrop) transform(::cropBitmapToSquare)
                             if (gradeMatrix != null) transform { applyGrade(it, gradeMatrix) }
                             if (photoConfig != null && !photoConfig.isNeutral) {
                                 transform { PhotoConfigProcessor.apply(it, photoConfig) }
                             }
                             timing.processed = SystemClock.elapsedRealtimeNanos()
-                            saveProcessedPhoto(owned)
+                            saveProcessedPhoto(owned).also { if (it != null) timing.published = SystemClock.elapsedRealtimeNanos() }
                         }.getOrNull()
                     } finally {
                         owned.recycle()
@@ -588,6 +673,9 @@ class CameraController(private val context: Context) {
                             onSaved(savedUri)
                             notice?.let(onNotice)
                         }
+                    }
+                    if (savedUri != null) original?.let { jpeg ->
+                        runCatching { saveCropOriginal(jpeg, rotation) }
                     }
                 }
                 if (portraitStrength == null) {
@@ -614,8 +702,29 @@ class CameraController(private val context: Context) {
         })
     }
 
+    private fun saveCropOriginal(jpeg: ByteArray, rotation: Int): Uri? {
+        val resolver = context.contentResolver
+        return publishPhoto(imageValues(prefix = "ORIG")) { uri ->
+            (resolver.openOutputStream(uri) ?: throw IOException("No image output")).use { it.write(jpeg) }
+            if (rotation != 0) resolver.openFileDescriptor(uri, "rw")?.use { file ->
+                val exif = android.media.ExifInterface(file.fileDescriptor)
+                if (exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 0) <= 1) {
+                    val orientation = when (rotation) {
+                        90 -> 6
+                        180 -> 3
+                        270 -> 8
+                        else -> 1
+                    }
+                    exif.setAttribute(android.media.ExifInterface.TAG_ORIENTATION, orientation.toString())
+                    exif.saveAttributes()
+                }
+            }
+        }
+    }
+
     private fun takeBalancedPhoto(
         capture: ImageCapture,
+        outputAspect: PhotoAspect?,
         timing: PhotoTiming.Shot,
         onSaved: (Uri) -> Unit,
         onError: (String) -> Unit,
@@ -623,6 +732,7 @@ class CameraController(private val context: Context) {
     ) {
         val source = File(context.cacheDir, "balanced-${timing.requested}.jpg")
         val output = ImageCapture.OutputFileOptions.Builder(source).build()
+        timing.submitted = SystemClock.elapsedRealtimeNanos()
         capture.takePicture(output, processingExecutor, object : ImageCapture.OnImageSavedCallback {
             override fun onCaptureStarted() {
                 timing.started = SystemClock.elapsedRealtimeNanos()
@@ -635,7 +745,7 @@ class CameraController(private val context: Context) {
                         val memory = android.app.ActivityManager.MemoryInfo()
                         context.getSystemService(android.app.ActivityManager::class.java)?.getMemoryInfo(memory)
                         check(!memory.lowMemory) { "The conversion needs additional memory" }
-                        val bitmap = BalancedPhoto.decode(source)
+                        val bitmap = BalancedPhoto.decode(source, outputAspect)
                         try {
                             publishPhoto(imageValues()) { uri ->
                                 val resolver = context.contentResolver
@@ -655,6 +765,7 @@ class CameraController(private val context: Context) {
                             ?: throw IOException("No image output stream")
                         outputStream.use { target -> source.inputStream().use { it.copyTo(target) } }
                     }
+                    if (saved != null) timing.published = SystemClock.elapsedRealtimeNanos()
                     mainExecutor.execute {
                         if (saved == null) {
                             onError("Could not save the photo")
