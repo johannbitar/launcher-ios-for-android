@@ -320,13 +320,14 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                         .padding(bottom = 10.dp),
                     contentAlignment = Alignment.Center
                 ) {
+                    // Keep the original touch target alive when the dial appears.
+                    // New gestures hit the wheel; an existing hold keeps its pointer.
+                    QuickZoomButtons(
+                        state, actions,
+                        Modifier.align(Alignment.BottomCenter).padding(vertical = 6.dp)
+                    )
                     if (state.dialVisible) {
                         ZoomDial(state, actions.onZoomDial, onDone = {})
-                    } else {
-                        QuickZoomButtons(
-                            state, actions,
-                            Modifier.padding(vertical = 6.dp)
-                        )
                     }
                     // Expand (⤢): front camera only (user rule) — never on
                     // the back camera's zoom row. Flips the letterboxed
