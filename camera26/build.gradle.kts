@@ -7,7 +7,7 @@ plugins {
 
 android {
     namespace = "net.adnan120hz.camera26"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "net.adnan120hz.camera26"

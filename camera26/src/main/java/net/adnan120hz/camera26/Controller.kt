@@ -1,7 +1,9 @@
 package net.adnan120hz.camera26
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.ColorMatrix
@@ -13,7 +15,6 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Range
 import android.view.Surface
-import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -88,7 +89,7 @@ class CameraController(private val context: Context) {
         private set
 
     val boundCameraId: String?
-        get() = camera?.cameraInfo?.let { Camera2CameraInfo.from(it).cameraId }
+        get() = camera?.cameraInfo?.camera2Id()
 
     fun updateRotation(rotation: Int) {
         if (targetRotation == rotation) return
@@ -143,7 +144,7 @@ class CameraController(private val context: Context) {
             b.addCameraFilter { infos ->
                 infos.filter { info ->
                     try {
-                        Camera2CameraInfo.from(info).cameraId == sessionCameraId
+                        info.camera2Id() == sessionCameraId
                     } catch (e: Throwable) {
                         false
                     }
@@ -522,7 +523,11 @@ class CameraController(private val context: Context) {
         ).setContentValues(values).build()
 
         var pending = vc.output.prepareRecording(context, output)
-        if (withAudio) pending = pending.withAudioEnabled()
+        if (withAudio && ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            pending = pending.withAudioEnabled()
+        }
         recording = pending.start(mainExecutor) { event ->
             if (event is VideoRecordEvent.Finalize) {
                 val ok = !event.hasError()

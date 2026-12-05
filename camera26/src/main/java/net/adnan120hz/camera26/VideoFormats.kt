@@ -13,7 +13,6 @@ import android.media.MediaRecorder
 import android.os.Build
 import android.util.Range
 import android.util.Size
-import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.DynamicRange
 import androidx.camera.video.Quality
@@ -44,7 +43,7 @@ internal data class CameraVideoFormats(
 )
 
 internal fun readVideoFormats(context: Context, info: CameraInfo): CameraVideoFormats {
-    val cameraId = Camera2CameraInfo.from(info).cameraId
+    val cameraId = info.camera2Id()
     val manager = checkNotNull(context.getSystemService(CameraManager::class.java))
     val chars = manager.getCameraCharacteristics(cameraId)
     val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
@@ -120,6 +119,7 @@ private fun readEightKProfile(
     val declared = if (Build.VERSION.SDK_INT >= 31) {
         runCatching { CamcorderProfile.getAll(cameraId, CamcorderProfile.QUALITY_8KUHD) }
             .getOrNull()?.videoProfiles?.firstOrNull { it.width == size.width && it.height == size.height }
+            ?.let { RecorderProfile(it.frameRate, it.codec, it.bitrate) }
     } else null
     val duration = map.getOutputMinFrameDuration(MediaRecorder::class.java, size)
     val fps = declared?.frameRate ?: run {
@@ -147,6 +147,7 @@ private fun readEightKProfile(
     )
 }
 
+private data class RecorderProfile(val frameRate: Int, val codec: Int, val bitrate: Int)
 private data class VideoEncoder(val encoder: Int, val bitrateRange: Range<Int>)
 
 private fun findVideoEncoder(size: Size, fps: Int, preferred: Int? = null): VideoEncoder? {

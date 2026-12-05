@@ -8,8 +8,15 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.CameraInfo
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+@OptIn(ExperimentalCamera2Interop::class)
+internal fun CameraInfo.camera2Id(): String = Camera2CameraInfo.from(this).cameraId
 
 /**
  * One bindable back-camera session: the logical camera (cameraId == null,

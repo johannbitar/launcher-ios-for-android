@@ -22,7 +22,6 @@ import android.view.SurfaceView
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.core.DynamicRange
 import androidx.camera.extensions.ExtensionMode
 import androidx.camera.video.Quality
@@ -849,7 +848,7 @@ private fun CameraScreenContent() {
         ) == PackageManager.PERMISSION_GRANTED
         try {
             val provider = controller.initProvider()
-            val backId = controller.cameraInfo(false, null)?.let { Camera2CameraInfo.from(it).cameraId }
+            val backId = controller.cameraInfo(false, null)?.camera2Id()
             state.caps = withContext(Dispatchers.Default) { computeCaps(context, backId) }
             controller.initExtensions(provider)
             state.capsReady = true
