@@ -153,6 +153,7 @@ class CameraState(context: Context) {
     var thumbBitmap by mutableStateOf<Bitmap?>(null)
     var thumbUri by mutableStateOf<Uri?>(null)
 
+    var eightKStatus by mutableStateOf("Checking native 8K support…")
     var videoResOptions by mutableStateOf<List<VideoResOption>>(emptyList())
     var videoRes by mutableStateOf<VideoResOption?>(null)
     var fps by mutableStateOf(prefs?.getInt("fps", 30) ?: 30)
