@@ -11,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -43,13 +44,16 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -239,7 +243,6 @@ fun FlipButton(actions: CameraActions, modifier: Modifier = Modifier) {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun QuickZoomButtons(
     state: CameraState,
@@ -247,40 +250,73 @@ fun QuickZoomButtons(
     modifier: Modifier = Modifier
 ) {
     val stops = state.quickStops()
+    val latestActions by rememberUpdatedState(actions)
+    val selectedStop = stops.minByOrNull { abs(it - state.zoomRatio) }
     Row(
-        modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier
+            .alpha(if (state.dialVisible) 0f else 1f)
+            .then(if (state.dialVisible) Modifier.clearAndSetSemantics {} else Modifier)
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         stops.forEach { stop ->
-            val active = abs(state.zoomRatio - stop) < 0.05f
+            val active = stop == selectedStop
             Box(
                 Modifier
-                    .size(46.dp, 40.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(if (active) ActiveGlassBrush else GlassPillBrush)
-                    .border(1.dp, if (active) CameraAccent.copy(alpha = 0.65f) else GlassRim, RoundedCornerShape(16.dp))
-                    .combinedClickable(
-                        onClick = { actions.onZoomTo(stop) },
-                        onLongClick = actions.onDialShow
-                    ),
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(if (active) Color.Black.copy(alpha = 0.72f) else Color.Black.copy(alpha = 0.38f))
+                    .border(0.5.dp, Color.White.copy(alpha = if (active) 0.26f else 0.12f), CircleShape)
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = "Zoom " + formatRatioLabel(stop)
+                        onClick { latestActions.onZoomTo(stop); true }
+                        onLongClick { latestActions.onDialShow(); true }
+                    }
+                    .pointerInput(state, stop) {
+                        val sensitivity = 148.dp.toPx()
+                        awaitEachGesture {
+                            val down = awaitFirstDown()
+                            down.consume()
+                            val released = withTimeoutOrNull(320L) {
+                                waitForUpOrCancellation() != null
+                            }
+                            if (released == true) {
+                                latestActions.onZoomTo(stop)
+                            } else if (released == null) {
+                                // Keep this pointer node mounted beneath the wheel.
+                                // The same finger can continue the gesture immediately.
+                                state.zoomDialDragging = true
+                                latestActions.onDialShow()
+                                var ratio = state.zoomRatio
+                                latestActions.onZoomDial(ratio)
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!change.pressed) { change.consume(); break }
+                                        val dx = change.position.x - change.previousPosition.x
+                                        change.consume()
+                                        if (dx != 0f) {
+                                            ratio = (ratio * exp(-dx / sensitivity))
+                                                .coerceIn(state.dialMin, state.dialMax)
+                                            latestActions.onZoomDial(ratio)
+                                        }
+                                    }
+                                } finally {
+                                    state.zoomDialDragging = false
+                                }
+                            }
+                        }
+                    },
                 contentAlignment = Alignment.Center
             ) {
-                Text(formatRatioLabel(stop), color = if (active) CameraAccent else Color.White,
-                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            }
-        }
-        if (state.dialMax > state.dialMin) {
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(GlassPillBrush)
-                    .border(1.dp, GlassRim, RoundedCornerShape(16.dp))
-                    .clickable(onClick = actions.onDialShow)
-                    .padding(horizontal = 11.dp, vertical = 11.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("Zoom", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    if (active) formatZoomValue(state.zoomRatio) else formatRatioLabel(stop),
+                    color = if (active) CameraAccent else Color.White,
+                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1
+                )
             }
         }
     }
