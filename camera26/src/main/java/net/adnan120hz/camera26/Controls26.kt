@@ -782,6 +782,11 @@ private fun SheetGrid26(state: CameraState, actions: CameraActions) {
     when (state.mode) {
         CamMode.PHOTO -> {
             items += flashItem
+            if (state.autoExtAvailable) {
+                items += SheetItem("AUTO ENHANCE", state.autoEnhance, actions.onToggleAutoEnhance) { c ->
+                    AspectGlyph(c, "AUTO", Modifier.size(28.dp))
+                }
+            }
             if (state.caps.highDetailPhoto && !state.facingFront && state.desiredSessionId == null) {
                 items += SheetItem("MAX DETAIL", state.useMaxPhotoDetail, actions.onToggleMaxDetail) { c ->
                     AspectGlyph(c, "HQ", Modifier.size(28.dp))
