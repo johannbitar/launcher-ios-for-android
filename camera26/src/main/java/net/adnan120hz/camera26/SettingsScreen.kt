@@ -200,14 +200,14 @@ fun CameraSettingsScreen(state: CameraState, onBack: () -> Unit) {
                         Column(Modifier.weight(1f)) {
                             Text(
                                 "Update tersedia",
-                                color = IosYellow, fontSize = 15.sp, fontWeight = FontWeight.Bold
+                                color = CameraAccent, fontSize = 15.sp, fontWeight = FontWeight.Bold
                             )
                             Text(
                                 updTag,
                                 color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp
                             )
                         }
-                        Text("Unduh  ›", color = IosYellow, fontSize = 13.sp)
+                        Text("Unduh  ›", color = CameraAccent, fontSize = 13.sp)
                     }
                 }
                 SettingsDivider()

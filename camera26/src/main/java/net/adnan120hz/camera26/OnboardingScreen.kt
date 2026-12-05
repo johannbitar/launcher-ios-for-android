@@ -103,7 +103,7 @@ fun OnboardingScreen(onStart: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             Text(
                 "Adnan.120hz",
-                color = IosYellow,
+                color = CameraAccent,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -120,7 +120,7 @@ fun OnboardingScreen(onStart: () -> Unit) {
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(50))
-                    .background(IosYellow)
+                    .background(CameraAccent)
                     .clickable { onStart() }
                     .padding(vertical = 15.dp),
                 contentAlignment = Alignment.Center

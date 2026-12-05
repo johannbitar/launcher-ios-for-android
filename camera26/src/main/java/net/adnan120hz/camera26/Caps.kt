@@ -1,6 +1,7 @@
 package net.adnan120hz.camera26
 
 import android.content.Context
+import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.MediaCodecInfo
@@ -31,6 +32,9 @@ data class DeviceCaps(
     val backSessions: List<LensSession> = emptyList(),
     val baseEqMm: Float = 0f,            // equivalent focal at 1x; 0 = unknown -> hide MM labels
     val logicalMinZoomRatio: Float = 1f, // < 1 means the logical camera fuses an ultrawide
+    val logicalMaxZoomRatio: Float = 1f,
+    val physicalLensRatios: List<Float> = emptyList(),
+    val highDetailPhoto: Boolean = false,
     val fpsOptions: List<Int> = listOf(30),
     val maxFps: Int = 30,
     val hasFlashUnit: Boolean = false,
@@ -46,19 +50,13 @@ data class DeviceCaps(
     val perfTier: PerfTier = PerfTier.FLAGSHIP
 )
 
-fun formatRatioLabel(ratio: Float): String =
-    if (ratio < 0.95f) {
-        val v = (ratio * 10).roundToInt() / 10f
-        if (v == v.toInt().toFloat()) v.toInt().toString() else v.toString()
-    } else {
-        "${ratio.roundToInt()}x"
-    }
+fun formatRatioLabel(ratio: Float): String = formatZoomValue(ratio)
 
 /** Zoom factor shown to the user for a stop, e.g. 0.5 -> "0.5", 1 -> "1x". */
-fun formatZoomValue(ratio: Float): String =
-    if (ratio < 0.95f) formatRatioLabel(ratio) + "x"
-    else if (ratio == ratio.roundToInt().toFloat()) "${ratio.roundToInt()}x"
-    else "${(ratio * 10).roundToInt() / 10f}x"
+fun formatZoomValue(ratio: Float): String {
+    val tenths = (ratio * 10).roundToInt()
+    return if (tenths % 10 == 0) "${tenths / 10}×" else "${tenths / 10f}×"
+}
 
 private fun eqFocalMm(chars: CameraCharacteristics): Float {
     val focals = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS) ?: return 0f
@@ -68,15 +66,15 @@ private fun eqFocalMm(chars: CameraCharacteristics): Float {
     return focals.min() * 36f / size.width
 }
 
-fun computeCaps(context: Context): DeviceCaps {
+fun computeCaps(context: Context, backCameraId: String? = null): DeviceCaps {
     return try {
-        computeCapsInternal(context)
+        computeCapsInternal(context, backCameraId)
     } catch (e: Throwable) {
         DeviceCaps()
     }
 }
 
-private fun computeCapsInternal(context: Context): DeviceCaps {
+private fun computeCapsInternal(context: Context, backCameraId: String?): DeviceCaps {
     val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
     val allIds = cm.cameraIdList.toList()
     fun chars(id: String): CameraCharacteristics? =
@@ -87,7 +85,7 @@ private fun computeCapsInternal(context: Context): DeviceCaps {
     }
     if (backIds.isEmpty()) return DeviceCaps()
 
-    val logicalId = backIds.firstOrNull { id ->
+    val logicalId = backCameraId?.takeIf { it in backIds } ?: backIds.firstOrNull { id ->
         val caps = chars(id)?.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
         caps?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) == true
     } ?: backIds.first()
@@ -107,12 +105,14 @@ private fun computeCapsInternal(context: Context): DeviceCaps {
         if (main != null && main.second > 0f) baseEq = main.second
     }
 
-    val sessions = mutableListOf(LensSession(null, 1f, baseEq, "1x"))
+    val sessions = mutableListOf(LensSession(null, 1f, baseEq, "1×"))
     if (baseEq > 0f) {
-        for ((pid, eq) in physicalEqs) {
+        // The framework's physical IDs may be internal to the logical
+        // camera. Only cameras in cameraIdList have standalone sessions.
+        for (pid in backIds.filter { it != logicalId }) {
+            val eq = chars(pid)?.let(::eqFocalMm) ?: continue
             val r = eq / baseEq
-            // Skip lenses that duplicate the main wide (ratio ~1).
-            if (r < 0.82f || r > 1.3f) {
+            if (r in 0.1f..0.82f || r > 1.3f) {
                 sessions += LensSession(pid, r, eq, formatRatioLabel(r))
             }
         }
@@ -122,11 +122,14 @@ private fun computeCapsInternal(context: Context): DeviceCaps {
         .values.map { group -> group.firstOrNull { it.cameraId == null } ?: group.first() }
         .sortedBy { it.ratio }
 
-    var minZoom = 1f
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        val zr = logical.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
-        if (zr != null && zr.lower > 0f) minZoom = zr.lower
-    }
+    val zoomRange = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        logical.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+    } else null
+    val minZoom = zoomRange?.lower ?: 1f
+    val maxZoom = zoomRange?.upper ?: logical.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
+    val streamMap = logical.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+    val jpegSizes = streamMap?.getOutputSizes(ImageFormat.JPEG).orEmpty().asList() +
+        streamMap?.getHighResolutionOutputSizes(ImageFormat.JPEG).orEmpty().asList()
 
     val fpsRanges = logical.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
     val fpsOpts = listOf(24, 30, 60).filter { f ->
@@ -177,6 +180,11 @@ private fun computeCapsInternal(context: Context): DeviceCaps {
         backSessions = sortedSessions,
         baseEqMm = baseEq,
         logicalMinZoomRatio = minZoom,
+        logicalMaxZoomRatio = maxZoom,
+        physicalLensRatios = if (baseEq > 0f) {
+            physicalEqs.map { it.second / baseEq }.filter { it in 0.1f..maxZoom }
+        } else emptyList(),
+        highDetailPhoto = jpegSizes.any { it.width.toLong() * it.height >= 16_000_000L },
         fpsOptions = if (fpsOpts.isEmpty()) listOf(30) else fpsOpts,
         maxFps = fpsRanges?.maxOfOrNull { it.upper } ?: 30,
         hasFlashUnit = tier1,

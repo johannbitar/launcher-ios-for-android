@@ -12,13 +12,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -38,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +48,11 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -72,7 +79,7 @@ class CameraActions(
     val onShutterHoldEnd: () -> Unit,
     val onFlip: () -> Unit,
     val onZoomTo: (Float) -> Unit,
-    /** Dial-driven zooms (separate animator/clamp; defaults to [onZoomTo]). */
+    /** Direct zoom changes while a finger is on the wheel. */
     val onZoomDial: (Float) -> Unit = onZoomTo,
     val onDialShow: () -> Unit,
     val onFlash: (FlashSetting) -> Unit,
@@ -84,6 +91,8 @@ class CameraActions(
     val onFps: (Int) -> Unit,
     val onToggleGrid: () -> Unit,
     val onToggleNight: () -> Unit,
+    val onToggleHdr: () -> Unit = {},
+    val onToggleMaxDetail: () -> Unit = {},
     val onThumbnailTap: () -> Unit,
     /** Cancel an in-progress panorama sweep (guide ✕). Default: no-op. */
     val onPanoCancel: () -> Unit = {}
@@ -99,6 +108,7 @@ fun ShutterButton(
 ) {
     val pressScale = remember { Animatable(1f) }
     val scope = rememberCoroutineScope()
+    val latestActions by rememberUpdatedState(actions)
     val recording = state.isRecording || state.timelapseRunning || state.panoSweeping
     val innerSize by animateDpAsState(
         targetValue = if (recording) 32.dp else 62.dp,
@@ -109,6 +119,18 @@ fun ShutterButton(
         modifier
             .size(78.dp)
             .scale(pressScale.value)
+            .semantics {
+                role = Role.Button
+                contentDescription = when {
+                    recording -> "Stop capture"
+                    state.mode == CamMode.VIDEO -> "Record video"
+                    else -> "Take photo"
+                }
+                onClick {
+                    latestActions.onShutterTap()
+                    true
+                }
+            }
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
@@ -119,13 +141,13 @@ fun ShutterButton(
                                 spring(dampingRatio = Spring.DampingRatioMediumBouncy)
                             )
                         }
-                        val up = withTimeoutOrNull(380) { waitForUpOrCancellation() }
-                        if (up == null) {
-                            actions.onShutterHoldStart()
+                        val released = withTimeoutOrNull(380) { waitForUpOrCancellation() != null }
+                        if (released == null) {
+                            latestActions.onShutterHoldStart()
                             waitForUpOrCancellation()
-                            actions.onShutterHoldEnd()
-                        } else {
-                            actions.onShutterTap()
+                            latestActions.onShutterHoldEnd()
+                        } else if (released) {
+                            latestActions.onShutterTap()
                         }
                         scope.launch {
                             pressScale.animateTo(
@@ -155,7 +177,8 @@ fun ShutterButton(
             Box(
                 Modifier
                     .size(78.dp)
-                    .border(3.dp, Color.White.copy(alpha = 0.75f), CircleShape)
+                    .background(GlassPillBrush, CircleShape)
+                    .border(2.dp, GlassRim, CircleShape)
             )
         }
         val innerColor =
@@ -207,7 +230,8 @@ fun FlipButton(actions: CameraActions, modifier: Modifier = Modifier) {
         modifier
             .size(46.dp)
             .clip(CircleShape)
-            .background(Color.Black.copy(alpha = 0.45f))
+            .background(GlassPillBrush)
+            .border(1.dp, GlassRim, CircleShape)
             .clickable { actions.onFlip() },
         contentAlignment = Alignment.Center
     ) {
@@ -223,36 +247,45 @@ fun QuickZoomButtons(
     modifier: Modifier = Modifier
 ) {
     val stops = state.quickStops()
-    // At most four stops (0.5 / 1x / 2x / 8x) — always the full-size row.
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(
+        modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         stops.forEach { stop ->
-            val active = abs(state.zoomRatio - stop) < 0.07f
+            val active = abs(state.zoomRatio - stop) < 0.05f
             Box(
                 Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(GlassPillBrush)
-                    .border(1.dp, if (active) IosYellow.copy(alpha = 0.55f) else GlassRim, CircleShape)
+                    .size(46.dp, 40.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (active) ActiveGlassBrush else GlassPillBrush)
+                    .border(1.dp, if (active) CameraAccent.copy(alpha = 0.65f) else GlassRim, RoundedCornerShape(16.dp))
                     .combinedClickable(
                         onClick = { actions.onZoomTo(stop) },
-                        onLongClick = { actions.onDialShow(); actions.onZoomTo(stop) }
+                        onLongClick = actions.onDialShow
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    formatRatioLabel(stop),
-                    color = if (active) IosYellow else Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
-                )
+                Text(formatRatioLabel(stop), color = if (active) CameraAccent else Color.White,
+                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
+        if (state.dialMax > state.dialMin) {
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(GlassPillBrush)
+                    .border(1.dp, GlassRim, RoundedCornerShape(16.dp))
+                    .clickable(onClick = actions.onDialShow)
+                    .padding(horizontal = 11.dp, vertical = 11.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("Zoom", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
         }
     }
 }
 
-/** Circular control inside the sheets. Functional controls only light up;
- *  [enabled] = false renders it dimmed (its onClick still fires, so the UI
- *  can explain honestly why it is unavailable). */
 @Composable
 fun ControlButton(
     label: String,
@@ -278,7 +311,7 @@ fun ControlButton(
             glyph(
                 when {
                     !enabled -> Color.White.copy(alpha = 0.32f)
-                    active -> IosYellow
+                    active -> CameraAccent
                     else -> Color.White
                 }
             )
@@ -301,7 +334,7 @@ fun OptionChip(label: String, selected: Boolean, onClick: () -> Unit) {
             .background(if (selected) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f))
             .border(
                 1.dp,
-                if (selected) IosYellow.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.15f),
+                if (selected) CameraAccent.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.15f),
                 RoundedCornerShape(50)
             )
             .clickable { onClick() }
@@ -310,7 +343,7 @@ fun OptionChip(label: String, selected: Boolean, onClick: () -> Unit) {
     ) {
         Text(
             label,
-            color = if (selected) IosYellow else Color.White,
+            color = if (selected) CameraAccent else Color.White,
             fontSize = 14.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
         )
@@ -341,14 +374,14 @@ private fun GradeSwatch(
                 )
                 .border(
                     if (selected) 2.5.dp else 1.dp,
-                    if (selected) IosYellow else Color.White.copy(alpha = 0.25f),
+                    if (selected) CameraAccent else Color.White.copy(alpha = 0.25f),
                     RoundedCornerShape(10.dp)
                 )
         )
         Spacer(Modifier.height(5.dp))
         Text(
             label,
-            color = if (selected) IosYellow else Color.White.copy(alpha = 0.85f),
+            color = if (selected) CameraAccent else Color.White.copy(alpha = 0.85f),
             fontSize = 9.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
             maxLines = 2,
@@ -396,14 +429,14 @@ fun ApertureSlider(state: CameraState) {
             valueRange = 1.4f..16f,
             modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
             colors = SliderDefaults.colors(
-                thumbColor = IosYellow,
+                thumbColor = CameraAccent,
                 activeTrackColor = Color.White.copy(alpha = 0.85f),
                 inactiveTrackColor = Color.White.copy(alpha = 0.25f)
             )
         )
         Text(
             String.format(Locale.US, "ƒ/%.1f", state.apertureF),
-            color = IosYellow, fontSize = 15.sp, fontWeight = FontWeight.Bold
+            color = CameraAccent, fontSize = 15.sp, fontWeight = FontWeight.Bold
         )
     }
     Spacer(Modifier.height(6.dp))
@@ -569,7 +602,7 @@ fun SubPanelContent(kind: SheetKind, state: CameraState, actions: CameraActions)
                 }
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "Pipeline EIS maks 1920×1080 demi performa — pilihan 4K direkam sebagai 1080p saat EIS aktif (ditandai di layar). Rolling shutter tidak dikoreksi.",
+                    "Gyro stabilization works at 1080p or lower at 30 fps. Higher formats keep their selected resolution.",
                     color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp
                 )
             }
@@ -629,14 +662,14 @@ private fun ConfigPanel(state: CameraState) {
                 valueRange = range,
                 modifier = Modifier.weight(1f),
                 colors = SliderDefaults.colors(
-                    thumbColor = IosYellow,
+                    thumbColor = CameraAccent,
                     activeTrackColor = Color.White.copy(alpha = 0.85f),
                     inactiveTrackColor = Color.White.copy(alpha = 0.25f)
                 )
             )
             Text(
                 valueText,
-                color = IosYellow, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                color = CameraAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.width(46.dp),
                 textAlign = androidx.compose.ui.text.style.TextAlign.End
             )
@@ -685,123 +718,51 @@ private fun ConfigPanel(state: CameraState) {
     }
 }
 
-/**
- * RESOLUTION + FRAME RATE card. Every option up to 4K / 60fps is always
- * visible; combinations this device does not support are dimmed and a tap
- * on them is consumed with an honest explanation (never passed through),
- * supported ones select normally.
- */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ResolutionCard(state: CameraState, actions: CameraActions, modifier: Modifier = Modifier) {
-    val resChoices = listOf(
-        VideoResOption("4K", "UHD"),
-        VideoResOption("HD", "FHD"),
-        VideoResOption("720p", "HD"),
-        VideoResOption("SD", "SD")
-    )
-    val supportedRes = state.videoResOptions.map { it.qualityName }.toSet()
-    val fpsChoices = listOf(24, 30, 60)
+    val timeLapse = state.mode == CamMode.TIME_LAPSE
+    val formats = if (timeLapse) state.timeLapseFormats else state.videoResOptions
+    val selected = if (timeLapse) state.timeLapseFormat else state.videoRes
     Column(
         modifier
             .clip(RoundedCornerShape(24.dp))
             .background(GlassPanelBrush)
             .border(1.dp, GlassRim, RoundedCornerShape(24.dp))
-            // Item 5: gaps on the card consume taps instead of leaking to
-            // the shutter beneath the translucent surface.
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { }
-            .padding(horizontal = 20.dp, vertical = 14.dp)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "RESOLUTION", color = Color.White.copy(alpha = 0.55f),
-                fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.width(104.dp)
-            )
-            resChoices.forEach { opt ->
-                val supported = opt.qualityName in supportedRes
-                val selected = supported && state.videoRes?.qualityName == opt.qualityName
-                Row(
-                    Modifier
-                        .clip(RoundedCornerShape(50))
-                        .clickable {
-                            // 2.0.0 item 5: unsupported options consume the
-                            // tap and explain honestly — never pass through
-                            // to the controls beneath the card.
-                            if (supported) {
-                                actions.onVideoRes(opt)
-                            } else {
-                                state.toast =
-                                    "${opt.label} tidak didukung di perangkat ini"
-                            }
-                        }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (selected) {
-                        Box(Modifier.size(6.dp).clip(CircleShape).background(IosYellow))
-                        Spacer(Modifier.width(6.dp))
-                    }
-                    Text(
-                        opt.label,
-                        color = when {
-                            !supported -> Color.White.copy(alpha = 0.30f)
-                            selected -> IosYellow
-                            else -> Color.White
-                        },
-                        fontSize = 16.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                    )
+        Text("Resolution", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            val ordered = formats.sortedBy { if (it.qualityName == EIGHT_K_QUALITY) 0 else 1 }
+            for (format in ordered) {
+                OptionChip(format.label, selected?.qualityName == format.qualityName) {
+                    actions.onVideoRes(format)
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "FRAME RATE", color = Color.White.copy(alpha = 0.55f),
-                fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.width(104.dp)
-            )
-            fpsChoices.forEach { f ->
-                val supported = f in state.caps.fpsOptions
-                val selected = supported && state.fps == f
-                Row(
-                    Modifier
-                        .clip(RoundedCornerShape(50))
-                        .clickable {
-                            if (supported) {
-                                actions.onFps(f)
-                            } else {
-                                state.toast =
-                                    "$f fps tidak didukung di perangkat ini"
-                            }
-                        }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (selected) {
-                        Box(Modifier.size(6.dp).clip(CircleShape).background(IosYellow))
-                        Spacer(Modifier.width(6.dp))
-                    }
-                    Text(
-                        f.toString(),
-                        color = when {
-                            !supported -> Color.White.copy(alpha = 0.30f)
-                            selected -> IosYellow
-                            else -> Color.White
-                        },
-                        fontSize = 16.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                    )
+        if (!timeLapse && selected != null) {
+            Text("Frame rate", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                state.frameRates.forEach { fps ->
+                    OptionChip(if (fps == 0) "Auto" else "$fps fps", state.fps == fps) { actions.onFps(fps) }
                 }
             }
+        }
+        if (formats.isEmpty()) {
+            Text("Video formats are unavailable for this lens.", color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
+        } else if (!timeLapse && !state.facingFront && state.desiredSessionId == null &&
+            formats.none { it.qualityName == EIGHT_K_QUALITY }
+        ) {
+            Text("8K is unavailable through this camera session.", color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
         }
     }
 }
 
-/** Arc zoom dial (iOS 26). Drag horizontally to zoom. */
 @Composable
 fun ZoomDial(
     state: CameraState,
@@ -809,35 +770,32 @@ fun ZoomDial(
     onDone: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var startRatio by remember { mutableFloatStateOf(1f) }
-    var acc by remember { mutableFloatStateOf(0f) }
-    val gesture = Modifier.pointerInput(Unit) {
-        detectDragGestures(
-            // Anchor the gesture to the DISPLAYED ratio, not the pending
-            // target: if a button animation was still in flight, starting
-            // from the stale target made the dial appear to jump (and
-            // spring) back — the reported "mental ke 1x" behaviour.
+    val zoom by rememberUpdatedState(onZoom)
+    val done by rememberUpdatedState(onDone)
+    val gesture = Modifier.pointerInput(state) {
+        val sensitivity = 148.dp.toPx()
+        var ratio = 1f
+        detectHorizontalDragGestures(
             onDragStart = {
-                startRatio = state.zoomRatio
-                acc = 0f
-                state.zoomDialDriven = true
+                ratio = state.zoomRatio
+                state.zoomDialDragging = true
             },
             onDragEnd = {
-                state.zoomDialDriven = false
-                onDone()
+                state.zoomDialDragging = false
+                done()
             },
             onDragCancel = {
-                state.zoomDialDriven = false
-                onDone()
+                state.zoomDialDragging = false
+                done()
             },
-            onDrag = { change, drag ->
+            onHorizontalDrag = { change, dx ->
                 change.consume()
-                acc += drag.x
-                onZoom(startRatio * exp(acc / 240f))
+                ratio = (ratio * exp(-dx / sensitivity)).coerceIn(state.dialMin, state.dialMax)
+                zoom(ratio)
             }
         )
     }
-    ArcDial(state, gesture.then(modifier))
+    ArcDial(state, modifier.then(gesture))
 }
 
 /**
@@ -864,7 +822,7 @@ fun TickControl(
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(Modifier.width(7.dp))
-                Text(valueText, color = IosYellow, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(valueText, color = CameraAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.height(5.dp))
         }
@@ -920,7 +878,7 @@ fun TickControl(
             }
             // Fixed yellow centre marker.
             drawLine(
-                color = IosYellow,
+                color = CameraAccent,
                 start = androidx.compose.ui.geometry.Offset(size.width / 2f, 0f),
                 end = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height),
                 strokeWidth = 2.4f
@@ -957,7 +915,7 @@ fun GradeLabelWithDots(kind: SheetKind, state: CameraState) {
         Box(
             Modifier
                 .clip(RoundedCornerShape(50))
-                .background(IosYellow)
+                .background(CameraAccent)
                 .padding(horizontal = 12.dp, vertical = 4.dp)
         ) {
             Text(label, color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -1051,7 +1009,7 @@ fun IosAdjustBar(kind: SheetKind, state: CameraState, actions: CameraActions) {
                                     Locale.US, "%+.1f",
                                     state.exposureIndex * state.exposureStep
                                 ),
-                                color = IosYellow, fontSize = 13.sp, fontWeight = FontWeight.Bold
+                                color = CameraAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold
                             )
                             Spacer(Modifier.height(2.dp))
                             TickControl(
@@ -1094,13 +1052,13 @@ fun FocusReticle(state: CameraState, modifier: Modifier = Modifier) {
         androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(92.dp)) {
             val w = size.width
             val sw = 1.6.dp.toPx()
-            drawRect(IosYellow, style = androidx.compose.ui.graphics.drawscope.Stroke(sw))
+            drawRect(CameraAccent, style = androidx.compose.ui.graphics.drawscope.Stroke(sw))
             val t = w * 0.09f
             val c = w / 2
-            drawLine(IosYellow, androidx.compose.ui.geometry.Offset(c, 0f), androidx.compose.ui.geometry.Offset(c, t), sw)
-            drawLine(IosYellow, androidx.compose.ui.geometry.Offset(c, w - t), androidx.compose.ui.geometry.Offset(c, w), sw)
-            drawLine(IosYellow, androidx.compose.ui.geometry.Offset(0f, c), androidx.compose.ui.geometry.Offset(t, c), sw)
-            drawLine(IosYellow, androidx.compose.ui.geometry.Offset(w - t, c), androidx.compose.ui.geometry.Offset(w, c), sw)
+            drawLine(CameraAccent, androidx.compose.ui.geometry.Offset(c, 0f), androidx.compose.ui.geometry.Offset(c, t), sw)
+            drawLine(CameraAccent, androidx.compose.ui.geometry.Offset(c, w - t), androidx.compose.ui.geometry.Offset(c, w), sw)
+            drawLine(CameraAccent, androidx.compose.ui.geometry.Offset(0f, c), androidx.compose.ui.geometry.Offset(t, c), sw)
+            drawLine(CameraAccent, androidx.compose.ui.geometry.Offset(w - t, c), androidx.compose.ui.geometry.Offset(w, c), sw)
         }
         val sunNorm = if (state.exposureSupported) {
             (state.exposureIndex - state.exposureMin).toFloat() /
@@ -1112,10 +1070,10 @@ fun FocusReticle(state: CameraState, modifier: Modifier = Modifier) {
                 .offset(x = 21.dp)
                 .width(1.5.dp)
                 .height(56.dp)
-                .background(IosYellow.copy(alpha = 0.55f))
+                .background(CameraAccent.copy(alpha = 0.55f))
         )
         SunGlyph(
-            IosYellow,
+            CameraAccent,
             Modifier
                 .size(17.dp)
                 .align(Alignment.CenterEnd)
@@ -1131,7 +1089,7 @@ fun FocusReticle(state: CameraState, modifier: Modifier = Modifier) {
                     .align(Alignment.TopCenter)
                     .offset(y = (-20).dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(IosYellow)
+                    .background(CameraAccent)
                     .padding(horizontal = 5.dp, vertical = 2.dp)
             )
         }

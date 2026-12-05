@@ -26,30 +26,29 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.cos
 import kotlin.math.sin
 
-val IosYellow = Color(0xFFFFD60A)
+val CameraAccent = Color(0xFF86F3D9)
 
-// ---------------------------------------------------------------------------
-// Liquid Glass material (iOS 26), calmed down (user: reflections were
-// excessive and entry GPUs lagged): darker, flatter translucent gray with
-// a faint sheen and a soft rim — closer to Apple's real glass, and every
-// surface is a STATIC gradient fill (there is no live blur anywhere in
-// this UI; the expensive per-frame layers live only in the carousel
-// bubble and are tiered by PerfTier there).
-// ---------------------------------------------------------------------------
 val GlassPanelBrush = Brush.verticalGradient(
-    listOf(Color(0xCC333336), Color(0xBF26262A))
+    0f to Color(0xEC344A54),
+    0.14f to Color(0xD720333E),
+    0.62f to Color(0xEB10202C),
+    1f to Color(0xF0223740)
 )
-// fix11: the top/format pills used a markedly thinner wash (72%/65%
-// alpha) than every other glass surface, so over a bright preview they
-// read as "no background" while the bottom strip looked solid. The pill
-// brush now carries the same discipline as the panel/button surfaces
-// (~88%/~84%) — still glass, never see-through, in every mode.
 val GlassPillBrush = Brush.verticalGradient(
-    listOf(Color(0xE038383D), Color(0xD62B2B30))
+    0f to Color(0xC7516875),
+    0.20f to Color(0xAB263949),
+    0.78f to Color(0xC4192633),
+    1f to Color(0xD2324950)
 )
-val GlassRim = Color.White.copy(alpha = 0.20f)
-val GlassSheen = Color.White.copy(alpha = 0.10f)
-val GlassButton = Color(0xF238383B)
+val ActiveGlassBrush = Brush.verticalGradient(
+    listOf(Color(0xAF345C58), Color(0xDD17363E), Color(0xE32C5455))
+)
+val ControlDeckBrush = Brush.verticalGradient(
+    listOf(Color(0xFF1C3038), Color(0xFF0F1A24), Color(0xFF090F18))
+)
+val GlassRim = Color(0x65C5F0F7)
+val GlassSheen = Color(0x26E5FAFF)
+val GlassButton = Color(0xED28404A)
 
 @Composable
 fun FlashGlyph(

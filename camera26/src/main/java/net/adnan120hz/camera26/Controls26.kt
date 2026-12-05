@@ -10,7 +10,6 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -34,7 +33,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.WindowInsets
@@ -54,22 +52,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -174,66 +168,56 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                         val videoFamily = state.mode == CamMode.VIDEO ||
                             state.mode == CamMode.TIME_LAPSE
                         Column {
-                            if (videoFamily && !state.isRecording && !state.timelapseRunning) {
-                                GlassPill(
-                                    Modifier
-                                        .height(40.dp)
-                                        .clickable { actions.onOpenSheet(SheetKind.RESOLUTION) }
-                                ) {
+                            if (videoFamily && !state.isRecording && !state.timelapseRunning &&
+                                !state.videoPreparing
+                            ) {
+                                val timeLapse = state.mode == CamMode.TIME_LAPSE
+                                val label = if (timeLapse) state.timeLapseFormat?.label else state.videoRes?.label
+                                GlassPill(Modifier.height(42.dp).clickable { actions.onOpenSheet(SheetKind.RESOLUTION) }) {
                                     Text(
-                                        state.videoRes?.label ?: "HD",
-                                        color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold
+                                        label ?: "Formats", color = Color.White,
+                                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1
                                     )
-                                    Text(" RES", color = Color.White.copy(alpha = 0.55f), fontSize = 10.sp)
-                                    Spacer(Modifier.width(9.dp))
-                                    val fpsText = when (state.mode) {
-                                        CamMode.TIME_LAPSE -> 30
-                                        else -> state.fps
+                                    if (label != null) {
+                                        Spacer(Modifier.width(8.dp))
+                                        val fps = if (timeLapse) 30 else state.fps
+                                        Text(if (fps == 0) "Auto fps" else "$fps fps",
+                                            color = CameraAccent, fontSize = 11.sp, maxLines = 1)
                                     }
-                                    Text(
-                                        fpsText.toString(),
-                                        color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold
-                                    )
-                                    Text(" FPS", color = Color.White.copy(alpha = 0.55f), fontSize = 10.sp)
+                                }
+                            } else if (state.mode == CamMode.PHOTO &&
+                                (state.hdrExtAvailable || state.useMaxPhotoDetail)
+                            ) {
+                                GlassPill(
+                                    Modifier.height(42.dp).clickable {
+                                        if (state.useMaxPhotoDetail) actions.onOpenSheet(SheetKind.GRID)
+                                        else actions.onToggleHdr()
+                                    }
+                                ) {
+                                    val text = if (state.useMaxPhotoDetail) "Max detail" else "HDR"
+                                    val active = state.useMaxPhotoDetail || state.hdrOn
+                                    Text(text, color = if (active) CameraAccent else Color.White,
+                                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             } else {
                                 Spacer(Modifier.width(1.dp))
                             }
-                            // Stabilisation status pill: names the path that
-                            // is ACTUALLY stabilising (2.0.0 honest labels) —
-                            // software gyro EIS while the GL pipeline is
-                            // live; hardware stabilisation when ACTION runs
-                            // on the CameraX path (incl. the fallback after
-                            // a failed software start, the old build's
-                            // "not supported but actually working" case).
-                            val videoFamily = state.mode == CamMode.VIDEO
-                            val hwStabPill = videoFamily && state.actionOn && !state.eisActive &&
-                                (state.caps.videoStabilization || state.caps.oisAvailable)
-                            if (state.eisActive || hwStabPill) {
+                            if (state.mode == CamMode.VIDEO && !state.isRecording &&
+                                (state.eisActive || state.hardwareVideoStabilization)
+                            ) {
                                 Spacer(Modifier.height(6.dp))
-                                GlassPill {
-                                    RunnerGlyph(IosYellow, Modifier.size(14.dp), off = false)
+                                GlassPill(hPad = 10.dp, vPad = 5.dp) {
+                                    RunnerGlyph(CameraAccent, Modifier.size(13.dp), off = false)
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        when {
-                                            state.eisActive && state.eisCapped -> "EIS · maks 1080p"
-                                            state.eisActive -> "EIS · Gyroscope"
-                                            else -> "ACTION · Stabilisasi HW"
-                                        },
-                                        color = IosYellow, fontSize = 11.sp, fontWeight = FontWeight.Bold
+                                        if (state.eisActive) "Gyro stabilization" else "Stabilization",
+                                        color = CameraAccent, fontSize = 10.sp, fontWeight = FontWeight.Medium
                                     )
                                 }
                             }
                         }
 
                         Column(horizontalAlignment = Alignment.End) {
-                            // Contextual top-right pill, exactly like the iOS 26
-                            // reference video: PHOTO carries moon (Night) ·
-                            // flash · Styles · grid in ONE pill (front camera:
-                            // moon · flash · Live · grid); the video family
-                            // carries flash · grid. Active icons glow yellow.
-                            // Icons sit in 40dp touch boxes (visual glyph and
-                            // pill outline unchanged) — no more precision taps.
                             GlassPill(hPad = 6.dp, vPad = 1.dp) {
                                 val videoFamilyPill = state.mode == CamMode.VIDEO ||
                                     state.mode == CamMode.TIME_LAPSE
@@ -251,7 +235,7 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                                         contentAlignment = Alignment.Center
                                     ) {
                                         NightGlyph(
-                                            if (state.nightOn) IosYellow else Color.White,
+                                            if (state.nightOn) CameraAccent else Color.White,
                                             Color(0xFF4C4C50),
                                             Modifier.size(19.dp)
                                         )
@@ -260,9 +244,9 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                                 run {
                                     val flashColor = when {
                                         state.mode == CamMode.VIDEO ->
-                                            if (state.videoTorch) IosYellow else Color.White
+                                            if (state.videoTorch) CameraAccent else Color.White
                                         state.flash == FlashSetting.OFF -> Color.White
-                                        else -> IosYellow
+                                        else -> CameraAccent
                                     }
                                     Box(
                                         Modifier
@@ -288,38 +272,17 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                                         )
                                     }
                                 }
-                                if (!videoFamilyPill) {
-                                    if (state.facingFront) {
-                                        // Live Photo has no real implementation on
-                                        // this platform: shown like the reference,
-                                        // honestly dimmed and unusable.
-                                        Box(
-                                            Modifier
-                                                .size(40.dp)
-                                                .clickable {
-                                                    state.toast = "Live Photo belum tersedia"
-                                                },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            LiveGlyph(
-                                                Color.White.copy(alpha = 0.35f),
-                                                Modifier.size(20.dp)
-                                            )
-                                        }
-                                    } else {
-                                        Box(
-                                            Modifier
-                                                .size(40.dp)
-                                                .clickable {
-                                                    actions.onOpenSheet(SheetKind.STYLES)
-                                                },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            StylesGlyph(
-                                                if (state.styleId != null) IosYellow else Color.White,
-                                                Modifier.size(20.dp)
-                                            )
-                                        }
+                                if (!videoFamilyPill && !state.facingFront && !state.hdrExtAvailable) {
+                                    Box(
+                                        Modifier
+                                            .size(40.dp)
+                                            .clickable { actions.onOpenSheet(SheetKind.STYLES) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        StylesGlyph(
+                                            if (state.styleId != null) CameraAccent else Color.White,
+                                            Modifier.size(20.dp)
+                                        )
                                     }
                                 }
                                 Box(
@@ -390,50 +353,32 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                 }
             }
 
-            // Solid-black control strip: shutter + mode row sit on black
-            // in every mode; the preview ends above this strip.
-            // navigationBarsPadding + margin keep it above the nav bar.
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .background(Color.Black)
+                    .background(ControlDeckBrush)
                     .navigationBarsPadding()
                     .padding(bottom = 20.dp)
             ) {
-                // PORTRAIT: the lighting wheel (curved dot arc, cube in the
-                // centre, yellow effect label) rides above the shutter,
-                // replacing the flat in-sheet chip.
                 if (state.mode == CamMode.PORTRAIT && state.sheet == SheetKind.NONE) {
                     PortraitLightBar(state)
                 }
                 Box(
-                    Modifier.fillMaxWidth().padding(top = 8.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 28.dp).padding(top = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
+                    ThumbnailButton(state, actions, Modifier.align(Alignment.CenterStart))
                     ShutterButton(
                         state, actions,
                         dottedRing = state.mode == CamMode.TIME_LAPSE && !state.timelapseRunning
                     )
+                    FlipButton(actions, Modifier.align(Alignment.CenterEnd))
                 }
-
-                // Fixed 18dp side margins, fixed 46dp ends, pill takes the
-                // middle space that remains — nothing can clip the screen
-                // edge or stack onto the pill on narrow devices.
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp)
-                        .padding(top = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Box(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 14.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    ThumbnailButton(state, actions)
-                    Box(
-                        Modifier.weight(1f).padding(horizontal = 10.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        ModeCarouselPill(state, actions)
-                    }
-                    FlipButton(actions)
+                    ModeCarouselPill(state, actions)
                 }
             }
         }
@@ -462,7 +407,7 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(50))
-                        .background((if (yellow) IosYellow else Color.White).copy(alpha = 0.96f))
+                        .background((if (yellow) CameraAccent else Color.White).copy(alpha = 0.96f))
                         .padding(horizontal = 14.dp, vertical = 5.dp)
                 ) {
                     Text(t, color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -513,7 +458,7 @@ private fun PanoGuide(state: CameraState, actions: CameraActions) {
                         .width(progressW)
                         .height(2.dp)
                         .background(
-                            if (state.panoTooFast) IosYellow else Color.White
+                            if (state.panoTooFast) CameraAccent else Color.White
                         )
                 )
                 // Captured-frame ticks along the completed stretch.
@@ -569,7 +514,7 @@ private fun PanoGuide(state: CameraState, actions: CameraActions) {
             ) {
                 Text(
                     hint,
-                    color = if (state.panoSweeping && state.panoTooFast) IosYellow else Color.White,
+                    color = if (state.panoSweeping && state.panoTooFast) CameraAccent else Color.White,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium
                 )
@@ -621,317 +566,103 @@ internal fun nextAvailableModeIndex(
     return from
 }
 
-/** The single spring every carousel settle uses (base slide + drag return). */
-private val CarouselSettleSpec: SpringSpec<Float> =
-    spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow)
-
 @Composable
 private fun ModeCarouselPill(state: CameraState, actions: CameraActions) {
-    val modes = remember { CamMode.values().toList() }
-    val density = LocalDensity.current
+    val modes = CamMode.entries
+    val latestActions by rememberUpdatedState(actions)
     val scope = rememberCoroutineScope()
-    val textMeasurer = rememberTextMeasurer()
-    val labelStyle = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium)
-    val gapPx = with(density) { 22.dp.toPx() }
-    // The pill takes whatever middle width the bottom row leaves (capped),
-    // so its geometry comes from the real constraints, not a fixed width.
-    val pillMaxWidthDp = 250.dp
-
-    val textWidthsPx = remember(textMeasurer) {
-        modes.map { m ->
-            textMeasurer.measure(m.label, labelStyle).size.width.toFloat()
-        }
-    }
-    // Centre x of each label inside the (untranslated) label strip. Each
-    // label sits centred in a box of (text width + gap), so the visual
-    // centre is half a box in — measuring to the text edge would skew
-    // every item half a gap from the capsule.
-    val centersPx = remember(textWidthsPx) {
-        val out = ArrayList<Float>(modes.size)
-        var x = 0f
-        modes.indices.forEach { i ->
-            out += x + (textWidthsPx[i] + gapPx) / 2f
-            x += textWidthsPx[i] + gapPx
-        }
-        out
-    }
-    val selectedIdx = modes.indexOf(state.mode).coerceAtLeast(0)
-    val baseTarget = -centersPx[selectedIdx]
-    val baseAnim by animateFloatAsState(
-        targetValue = baseTarget,
-        animationSpec = CarouselSettleSpec,
-        label = "carouselBase"
-    )
-
-    fun settleDrag() {
-        val drag = state.carouselDragPx
-        // fix8 settle rule (nextAvailableModeIndex, shared with the preview
-        // swipe): at most ONE hop toward the next AVAILABLE mode.
-        // ROMBAK fix: the "from" index MUST be read live here. settleDrag
-        // is captured by pointerInput(Unit) from the FIRST composition —
-        // where the mode is always PHOTO — so deriving the hop from that
-        // frozen index made gestures from VIDEO land on PORTRAIT and made
-        // PHOTO itself unreachable ("pengen balik ke PHOTO ga bisa, malah
-        // ke PORTRAIT"). state.mode is read at event time now; PHOTO is a
-        // normal landing spot again from both directions.
-        val pitchPx = if (centersPx.size > 1) {
-            (centersPx.last() - centersPx.first()) / (centersPx.size - 1)
-        } else {
-            1f
-        }
-        val steps = (-drag / pitchPx).roundToInt()
-        if (steps != 0) {
-            val fromIdx = modes.indexOf(state.mode).coerceAtLeast(0)
-            val dir = if (steps > 0) 1 else -1
-            val target = nextAvailableModeIndex(modes, fromIdx, dir) {
-                state.modeAvailable(it)
+    val shape = RoundedCornerShape(18.dp)
+    BoxWithConstraints(
+        Modifier
+            .fillMaxWidth()
+            .height(46.dp)
+            .clip(shape)
+            .background(GlassPillBrush)
+            .border(1.dp, GlassRim, shape)
+            .padding(horizontal = 5.dp, vertical = 4.dp)
+            .pointerInput(state) {
+                var swipe = 0f
+                fun finish() {
+                    state.carouselPressed = false
+                    scope.launch {
+                        Animatable(state.carouselDragPx).animateTo(
+                            0f, spring(dampingRatio = 1f, stiffness = Spring.StiffnessMedium)
+                        ) { state.carouselDragPx = value }
+                    }
+                }
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        swipe = 0f
+                        state.carouselPressed = true
+                    },
+                    onHorizontalDrag = { change, amount ->
+                        change.consume()
+                        swipe += amount
+                        state.carouselDragPx = swipe
+                    },
+                    onDragEnd = {
+                        if (abs(swipe) >= 24.dp.toPx()) {
+                            val from = modes.indexOf(state.mode)
+                            val target = nextAvailableModeIndex(modes, from, if (swipe < 0) 1 else -1) {
+                                state.modeAvailable(it)
+                            }
+                            if (target != from) latestActions.onModeSelect(modes[target])
+                        }
+                        finish()
+                    },
+                    onDragCancel = { finish() }
+                )
             }
-            if (target != fromIdx) actions.onModeSelect(modes[target])
-        }
-        // One settle spring (same spec as the base slide) returns the drag
-        // offset to rest — no second animation fighting the landing.
-        scope.launch {
-            Animatable(state.carouselDragPx).animateTo(
-                0f, CarouselSettleSpec
-            ) { state.carouselDragPx = this.value }
-        }
-    }
-
-    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        // Press bookkeeping for the jelly bubble: tap-press and drag each
-        // hold a share; the bubble lives while any share is held.
-        var pressCount by remember { mutableStateOf(0) }
-        LaunchedEffect(pressCount) { state.carouselPressed = pressCount > 0 }
-        // The pill widens as the drag travels farther (iOS shows more of the
-        // mode list mid-swipe), springing back when the finger lifts.
-        val dragExtraDp = with(density) { abs(state.carouselDragPx).toDp() } * 0.55f
-        val targetWidthDp = minOf(maxWidth, pillMaxWidthDp + minOf(dragExtraDp, 64.dp))
-        val pillWidthDp by animateDpAsState(
-            targetValue = targetWidthDp,
-            animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow),
-            label = "carouselWidth"
+    ) {
+        val width = maxWidth / modes.size
+        val position by animateDpAsState(
+            targetValue = width * modes.indexOf(state.mode),
+            animationSpec = spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMedium),
+            label = "selected mode"
         )
-        val pillHalfPx = with(density) { (pillWidthDp / 2).toPx() }
-        val pillWidthPx = with(density) { pillWidthDp.toPx() }
-        val fadePx = with(density) { 24.dp.toPx() }
-        val translation = pillHalfPx + baseAnim + state.carouselDragPx
-        // The tap handler below is captured by pointerInput(Unit) too —
-        // it must hit-test against the LIVE strip position, not the
-        // first frame's. rememberUpdatedState re-reads it every event.
-        val liveTranslation by androidx.compose.runtime.rememberUpdatedState(translation)
+        val pressScale by animateFloatAsState(
+            targetValue = if (state.carouselPressed) 0.96f else 1f,
+            animationSpec = spring(dampingRatio = 0.9f),
+            label = "mode press"
+        )
+        val markerShape = RoundedCornerShape(14.dp)
         Box(
             Modifier
-                .width(pillWidthDp)
-                .height(46.dp)
-                .clip(RoundedCornerShape(50))
-                .background(GlassPillBrush)
-                .border(1.dp, GlassRim, RoundedCornerShape(50))
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onPress = {
-                            pressCount++
-                            tryAwaitRelease()
-                            pressCount = (pressCount - 1).coerceAtLeast(0)
-                        },
-                        onTap = { pos ->
-                            var best = -1
-                            var bestDist = Float.MAX_VALUE
-                            modes.indices.forEach { i ->
-                                val d = abs(pos.x - (liveTranslation + centersPx[i]))
-                                if (d < bestDist) {
-                                    bestDist = d
-                                    best = i
-                                }
-                            }
-                            if (best >= 0) {
-                                val m = modes[best]
-                                val curIdx = modes.indexOf(state.mode).coerceAtLeast(0)
-                                when {
-                                    best == curIdx -> actions.onOpenSheet(SheetKind.GRID)
-                                    !state.modeAvailable(m) -> {
-                                        state.toast = "Mode ${m.label} tidak didukung di perangkat ini"
-                                    }
-                                    else -> actions.onModeSelect(m)
-                                }
-                            }
-                        }
-                    )
+                .offset {
+                    val max = (width * (modes.size - 1)).roundToPx()
+                    IntOffset((position.roundToPx() - state.carouselDragPx * 0.14f).roundToInt().coerceIn(0, max), 0)
                 }
-                .pointerInput(Unit) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { pressCount++ },
-                        onHorizontalDrag = { change, amount ->
-                            change.consume()
-                            state.carouselDragPx += amount
+                .width(width)
+                .fillMaxHeight()
+                .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
+                .background(ActiveGlassBrush, markerShape)
+                .border(1.dp, CameraAccent.copy(alpha = 0.28f), markerShape)
+        )
+        Row(Modifier.fillMaxSize()) {
+            modes.forEach { mode ->
+                val active = state.mode == mode
+                val available = state.modeAvailable(mode)
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(markerShape)
+                        .clickable(enabled = available) {
+                            if (active) actions.onOpenSheet(SheetKind.GRID) else actions.onModeSelect(mode)
                         },
-                        onDragEnd = {
-                            pressCount = (pressCount - 1).coerceAtLeast(0)
-                            settleDrag()
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        if (mode == CamMode.TIME_LAPSE) "Lapse" else mode.label.lowercase().replaceFirstChar { it.uppercase() },
+                        color = when {
+                            active -> CameraAccent
+                            !available -> Color.White.copy(alpha = 0.35f)
+                            else -> Color.White
                         },
-                        onDragCancel = {
-                            pressCount = (pressCount - 1).coerceAtLeast(0)
-                            settleDrag()
-                        }
+                        fontSize = 12.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1
                     )
-                }
-        ) {
-            // Bright capsule fixed behind the selected label. Untouched, it
-            // is exactly the plain capsule; while the pill is pressed or
-            // dragged it swells into the iOS 26 Liquid Glass jelly bubble:
-            // both axes scale up (squash-stretch follows drag travel), the
-            // frost gradient, specular highlight and bright rim fade in
-            // with the swell, and on release a low-damping spring lets it
-            // wobble (2-3 small bounces) back to normal while the strip
-            // snaps. Pill width and carousel geometry never change.
-            val dragAbs = abs(state.carouselDragPx)
-            val bulgeXTarget = if (state.carouselPressed) {
-                1.10f + minOf(dragAbs / 1400f, 0.05f)
-            } else 1f
-            val bulgeYTarget = if (state.carouselPressed) {
-                1.08f + minOf(dragAbs / 2200f, 0.02f)
-            } else 1f
-            val bubbleSpec: SpringSpec<Float> = if (state.carouselPressed) {
-                spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow)
-            } else {
-                spring(dampingRatio = 0.40f, stiffness = Spring.StiffnessMediumLow)
-            }
-            val bulgeX by animateFloatAsState(bulgeXTarget, bubbleSpec, label = "bubbleX")
-            val bulgeY by animateFloatAsState(bulgeYTarget, bubbleSpec, label = "bubbleY")
-            val bubbleProgress = ((bulgeX - 1f) / 0.15f).coerceIn(0f, 1f)
-            // Liquid Glass cost tiers (user: "UI-nya lag parah" on entry
-            // GPUs + "refleksi berlebihan"): ENTRY renders NO extra glass
-            // layers (plain capsule only), MID gets the calmer frost + rim
-            // without the specular sweep, FLAGSHIP gets all three — with
-            // reflections toned down toward real iOS glass everywhere.
-            val tier = state.caps.perfTier
-            val selWidthDp = with(density) { textWidthsPx[selectedIdx].toDp() } + 30.dp
-            Box(
-                Modifier
-                    .align(Alignment.Center)
-                    .width(selWidthDp)
-                    .height(36.dp)
-                    .graphicsLayer {
-                        scaleX = bulgeX
-                        scaleY = bulgeY
-                    }
-                    .clip(RoundedCornerShape(50))
-                    .background(Color.White.copy(alpha = 0.24f))
-            ) {
-                // Liquid Glass layers — alpha follows the swell, so at rest
-                // the capsule is pixel-identical to the plain one: frost
-                // gradient, specular highlight across the top, bright rim.
-                if (tier != PerfTier.ENTRY) {
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .graphicsLayer { alpha = bubbleProgress }
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(
-                                        Color.White.copy(alpha = 0.18f),
-                                        Color.White.copy(alpha = 0.05f),
-                                        Color.White.copy(alpha = 0.10f)
-                                    )
-                                )
-                            )
-                    )
-                    if (tier == PerfTier.FLAGSHIP) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .fillMaxHeight(0.55f)
-                                .graphicsLayer { alpha = bubbleProgress }
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(
-                                            Color.White.copy(alpha = 0.22f),
-                                            Color.White.copy(alpha = 0f)
-                                        )
-                                    )
-                                )
-                        )
-                    }
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .border(
-                                1.dp,
-                                Color.White.copy(alpha = 0.26f * bubbleProgress),
-                                RoundedCornerShape(50)
-                            )
-                    )
-                }
-            }
-            // Sliding label strip (clipped by the pill itself). Unbounded width:
-            // the strip is wider than the pill, and a width-capped Row would
-            // starve the labels past the pill's edge of any layout space.
-            // The iOS edge fade needs an offscreen compositing layer + a
-            // DstIn mask pass every frame — FLAGSHIP only; ENTRY/MID take
-            // the plain hard clip (no extra layer, no mask) for frame rate.
-            val fadeModifier = if (tier == PerfTier.FLAGSHIP) {
-                Modifier
-                    .graphicsLayer {
-                        compositingStrategy = CompositingStrategy.Offscreen
-                    }
-                    .drawWithContent {
-                        // iOS-style edge fade, aligned to the pill's window
-                        // (strip coordinates): labels peeking at the pill's
-                        // ends dissolve instead of being hard-clipped. The
-                        // offscreen layer keeps the DstIn mask on this Row
-                        // alone instead of punching through the pill glass.
-                        drawContent()
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                0f to Color.Transparent,
-                                (fadePx / pillWidthPx) to Color.Black,
-                                (1f - fadePx / pillWidthPx) to Color.Black,
-                                1f to Color.Transparent,
-                                startX = -translation,
-                                endX = -translation + pillWidthPx
-                            ),
-                            blendMode = BlendMode.DstIn
-                        )
-                    }
-            } else {
-                Modifier
-            }
-            Row(
-                Modifier
-                    .fillMaxHeight()
-                    .wrapContentWidth(unbounded = true, align = Alignment.Start)
-                    .offset { IntOffset(translation.roundToInt(), 0) }
-                    .then(fadeModifier),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                modes.forEachIndexed { i, m ->
-                    val available = state.modeAvailable(m)
-                    val active = i == selectedIdx
-                    Box(
-                        Modifier
-                            .width(with(density) { (textWidthsPx[i] + gapPx).toDp() })
-                            .graphicsLayer {
-                                if (active) {
-                                    // Faint glass distortion of the selected
-                                    // label inside the swollen bubble (zero
-                                    // at rest, follows the swell).
-                                    scaleX = 1f + (bulgeX - 1f) * 0.35f
-                                    scaleY = 1f - (bulgeY - 1f) * 0.25f
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            m.label,
-                            color = when {
-                                active -> IosYellow
-                                !available -> Color.White.copy(alpha = 0.32f)
-                                else -> Color.White.copy(alpha = 0.82f)
-                            },
-                            fontSize = 13.sp,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1
-                        )
-                    }
                 }
             }
         }
@@ -1047,11 +778,16 @@ private fun SheetGrid26(state: CameraState, actions: CameraActions) {
     when (state.mode) {
         CamMode.PHOTO -> {
             items += flashItem
-            // LIVE has no real implementation on this platform yet: visible
-            // like the reference sheet, but honestly dimmed and unusable.
-            items += SheetItem("LIVE", false,
-                { state.toast = "Live Photo belum tersedia" },
-                enabled = false) { c -> LiveGlyph(c, Modifier.size(28.dp)) }
+            if (state.caps.highDetailPhoto && !state.facingFront && state.desiredSessionId == null) {
+                items += SheetItem("MAX DETAIL", state.useMaxPhotoDetail, actions.onToggleMaxDetail) { c ->
+                    AspectGlyph(c, "HQ", Modifier.size(28.dp))
+                }
+            }
+            if (state.hdrExtAvailable) {
+                items += SheetItem("HDR", state.hdrOn, actions.onToggleHdr) { c ->
+                    AspectGlyph(c, "HDR", Modifier.size(28.dp))
+                }
+            }
             items += SheetItem("TIMER", state.timerSec > 0,
                 { actions.onOpenSheet(SheetKind.TIMER) }) { c -> TimerGlyph(c, Modifier.size(28.dp)) }
             items += exposureItem
@@ -1072,17 +808,10 @@ private fun SheetGrid26(state: CameraState, actions: CameraActions) {
                 { actions.onOpenSheet(SheetKind.CONFIG) }) { c ->
                 ConfigGlyph(c, Modifier.size(28.dp))
             }
-            items += if (state.nightExtAvailable) {
-                SheetItem("NIGHT MODE", state.nightOn,
-                    {
-                        val wasOn = state.nightOn
-                        actions.onToggleNight()
-                        state.showBanner(if (wasOn) "NIGHT MODE OFF" else "NIGHT MODE ON")
-                    }) { c -> NightGlyph(c, Color(0xFF4C4C50), Modifier.size(28.dp)) }
-            } else {
-                SheetItem("NIGHT MODE", false,
-                    { state.toast = "Night Mode tidak didukung di perangkat ini" },
-                    enabled = false) { c -> NightGlyph(c, Color(0xFF4C4C50), Modifier.size(28.dp)) }
+            if (state.nightExtAvailable) {
+                items += SheetItem("NIGHT", state.nightOn, actions.onToggleNight) { c ->
+                    NightGlyph(c, Color(0xFF4C4C50), Modifier.size(28.dp))
+                }
             }
         }
         CamMode.VIDEO -> {
@@ -1111,7 +840,7 @@ private fun SheetGrid26(state: CameraState, actions: CameraActions) {
             // The ƒ item only exists where it truly controls the blur:
             // the segmentation pipeline. With an OEM BOKEH extension the
             // strength is the OEM's, so no fake control is shown.
-            if (state.extensionMode != androidx.camera.extensions.ExtensionMode.BOKEH) {
+            if (state.appliedExtension != androidx.camera.extensions.ExtensionMode.BOKEH) {
                 items += SheetItem("APERTURE", true,
                     { actions.onOpenSheet(SheetKind.APERTURE) }) { c ->
                     ApertureGlyph(c, Modifier.size(28.dp))
@@ -1166,7 +895,7 @@ private fun SheetGrid26(state: CameraState, actions: CameraActions) {
         // here — the ƒ slider, which literally sets the segmentation
         // blur strength.
         if (state.mode == CamMode.PORTRAIT &&
-            state.extensionMode != androidx.camera.extensions.ExtensionMode.BOKEH
+            state.appliedExtension != androidx.camera.extensions.ExtensionMode.BOKEH
         ) {
             Box(
                 Modifier.fillMaxWidth().padding(horizontal = 18.dp)
@@ -1203,7 +932,7 @@ private fun PortraitLightBar(state: CameraState) {
         Box(
             Modifier
                 .clip(RoundedCornerShape(50))
-                .background(IosYellow)
+                .background(CameraAccent)
                 .padding(horizontal = 12.dp, vertical = 4.dp)
         ) {
             Text(
@@ -1227,7 +956,7 @@ private fun PortraitLightBar(state: CameraState) {
                         )
                         .border(
                             if (selected) 1.dp else 0.dp,
-                            if (selected) IosYellow.copy(alpha = 0.8f) else Color.Transparent,
+                            if (selected) CameraAccent.copy(alpha = 0.8f) else Color.Transparent,
                             CircleShape
                         )
                         .clickable {
@@ -1246,7 +975,7 @@ private fun PortraitLightBar(state: CameraState) {
                     contentAlignment = Alignment.Center
                 ) {
                     if (selected) {
-                        CubeGlyph(IosYellow, Modifier.size(19.dp))
+                        CubeGlyph(CameraAccent, Modifier.size(19.dp))
                     } else {
                         Box(
                             Modifier

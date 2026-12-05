@@ -12,6 +12,22 @@ Two apps live in this repo:
 
 ## Changelog
 
+### Camera26 2.1.0
+
+- Standard photos use CameraX's quality capture mode and save the JPEG directly. HDR, Night, and Max Detail appear when the selected camera exposes those capabilities.
+- The video format panel shows the selected lens's supported resolutions and frame rates. Devices that expose a compatible 10-bit HLG profile can record HDR video.
+- The rear camera can record 7680 × 4320 through Camera2 when both the camera stream and hardware encoder support it. This varies with the device and firmware. Software gyro stabilization stays at 1080p or below at 30 fps.
+- The zoom wheel follows the drag directly and uses the range reported by the active camera. A standalone lens switch is available from its zoom button while the camera is idle.
+- The camera controls use new translucent surfaces and a dedicated zoom button. The debug build installs as a preview alongside the original app.
+
+Build and check the camera with JDK 17 and Android SDK 35.
+
+```sh
+./gradlew :camera26:assembleDebug :camera26:verifyPaparazziDebug
+```
+
+Run hardware acceptance on the target Galaxy after building. Compare an indoor photo and a night photo at 1×, drag the wheel through the available lens stops, and record supported 4K and 8K clips. Check the saved dimensions, audio, and orientation in Gallery.
+
 ### Kamera iOS (camera26) 2.0.0 — 2026-10-04
 
 Latest fix round (fix11, from on-device testing of the previous build on an

@@ -1,6 +1,9 @@
 package net.adnan120hz.camera26
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.segmentation.Segmentation
 import com.google.mlkit.vision.segmentation.SegmentationMask
@@ -12,7 +15,8 @@ import kotlin.math.max
  * Portrait fallback when the OEM provides no CameraX BOKEH extension:
  * ML Kit selfie segmentation separates the subject, the background gets a
  * real blur whose strength comes from the APERTURE (ƒ) slider. Processing is
- * capped at 1600 px on the long edge to stay fast on mid-range devices.
+ * capped at 1600 px for the mask and background blur. The foreground and
+ * the saved image keep the captured resolution.
  */
 object PortraitFallback {
     val available: Boolean by lazy {
@@ -21,7 +25,7 @@ object PortraitFallback {
                 SelfieSegmenterOptions.Builder()
                     .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE)
                     .build()
-            )
+            ).close()
             true
         } catch (_: Throwable) {
             false
@@ -59,23 +63,28 @@ object PortraitProcessor {
                     .addOnSuccessListener { mask ->
                         executor.execute {
                             val out = try {
-                                composite(work, mask, strength01)
+                                composite(src, work, mask, strength01)
                             } catch (_: Throwable) {
                                 null
+                            } finally {
+                                segmenter.close()
                             }
                             done(out)
                         }
                     }
-                    .addOnFailureListener { done(null) }
+                    .addOnFailureListener {
+                        segmenter.close()
+                        done(null)
+                    }
             } catch (_: Throwable) {
                 done(null)
             }
         }
     }
 
-    private fun composite(src: Bitmap, mask: SegmentationMask, strength01: Float): Bitmap? {
-        val w = src.width
-        val h = src.height
+    private fun composite(src: Bitmap, work: Bitmap, mask: SegmentationMask, strength01: Float): Bitmap? {
+        val w = work.width
+        val h = work.height
         val mw = mask.width
         val mh = mask.height
         if (mw <= 0 || mh <= 0) return null
@@ -100,29 +109,26 @@ object PortraitProcessor {
         // No person in frame -> nothing meaningful to blur behind.
         if (fgCount < total * 0.004) return null
 
-        val bg = blurred(src, strength01)
-        val fgPx = IntArray(w * h)
-        src.getPixels(fgPx, 0, w, 0, 0, w, h)
+        val bg = blurred(work, strength01)
         val bgPx = IntArray(w * h)
         bg.getPixels(bgPx, 0, w, 0, 0, w, h)
-        val out = IntArray(w * h)
         for (y in 0 until h) {
             val my = (y * mh / h).coerceIn(0, mh - 1)
             for (x in 0 until w) {
                 val mx = (x * mw / w).coerceIn(0, mw - 1)
-                val a = conf[my * mw + mx]
-                val idx = y * w + x
-                val f = fgPx[idx]
-                val b = bgPx[idx]
-                val r = (((f shr 16) and 0xFF) * a + ((b shr 16) and 0xFF) * (1f - a)).toInt()
-                val g = (((f shr 8) and 0xFF) * a + ((b shr 8) and 0xFF) * (1f - a)).toInt()
-                val bl = ((f and 0xFF) * a + (b and 0xFF) * (1f - a)).toInt()
-                out[idx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or bl
+                val alpha = ((1f - conf[my * mw + mx]) * 255f).toInt()
+                val index = y * w + x
+                bgPx[index] = (bgPx[index] and 0x00FFFFFF) or (alpha shl 24)
             }
         }
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        bmp.setPixels(out, 0, w, 0, 0, w, h)
-        return bmp
+        val overlay = Bitmap.createBitmap(bgPx, w, h, Bitmap.Config.ARGB_8888)
+        val output = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        canvas.drawBitmap(src, 0f, 0f, null)
+        canvas.drawBitmap(
+            overlay, null, Rect(0, 0, output.width, output.height), Paint(Paint.FILTER_BITMAP_FLAG)
+        )
+        return output
     }
 
     /** Cheap gaussian approximation: repeated downscale -> upscale passes. */
