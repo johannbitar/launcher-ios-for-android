@@ -98,7 +98,8 @@ class CameraActions(
     val onToggleMaxDetail: () -> Unit = {},
     val onThumbnailTap: () -> Unit,
     /** Cancel an in-progress panorama sweep (guide ✕). Default: no-op. */
-    val onPanoCancel: () -> Unit = {}
+    val onPanoCancel: () -> Unit = {},
+    val onToggleAutoEnhance: () -> Unit = {}
 )
 
 @Composable
