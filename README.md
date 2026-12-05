@@ -12,16 +12,14 @@ Two apps live in this repo:
 
 ## Changelog
 
-### Camera26 — next preview (unverified on hardware)
+### Camera26 2.2.0 preview
 
-- Neutral black, white and yellow camera controls; gallery and camera flip flank a centered, swipeable mode carousel. The original blue-green treatment has been removed.
-- Touch and hold any zoom preset, then drag without releasing. Zoom remains logarithmic and constrained to the active camera's real range; display updates follow the finger and camera commands are frame-coalesced.
-- Auto Enhance is an optional manufacturer AUTO extension, shown only when reported by CameraX. It is mutually exclusive with manual HDR, Night, and Max Detail. Standard capture remains the unmodified direct-JPEG path.
-- Native 8K probing now reports why a stream is unavailable instead of inventing a resolution option. A rejected session remains unavailable until the app is restarted.
-- The preview build workflow compiles the APK, runs targeted unit tests and generates new UI screenshots for review. Existing Paparazzi goldens reflect the previous appearance and need review before replacement.
+- The viewfinder opens directly with compact graphite controls and a swipeable mode rail. Hold a zoom stop and drag in one gesture. The camera receives the latest zoom request as soon as it can apply it.
+- Unedited photos use the camera's Ultra HDR JPEG when the camera and session support it. The Photo tools include manufacturer auto scene processing on supported lenses.
+- Video offers the lens's compatible HLG, HDR10, and HDR10+ profiles. The 8K path also checks exposed main rear camera IDs and validates saved clip dimensions before publishing to Gallery.
+- Open the format picker in Video to see the 8K status and copy the camera report.
 
-**Device acceptance (Galaxy S24 FE):** compare unchanged standard JPEG, Auto Enhance (if shown), HDR and Night against Samsung Camera in matching light and framing. Record a 4K clip, and an 8K clip if the format is exposed; verify actual file dimensions, frame rate, orientation and audio. Hold and drag zoom from a preset, reverse at both bounds, pinch, switch lenses, and swipe modes. Check preview frame pacing and shutter latency on the actual phone. Manufacturer-private camera pipelines cannot be guaranteed through Android's public APIs.
-
+[Plan and Galaxy S24 FE acceptance checks](docs/camera26-capture-and-interface-plan.md)
 
 ### Camera26 2.1.0
 

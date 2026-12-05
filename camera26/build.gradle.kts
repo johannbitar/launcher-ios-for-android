@@ -1,4 +1,5 @@
 import com.android.builder.testing.MockableJarGenerator
+import java.nio.file.Files
 
 plugins {
     alias(libs.plugins.android.application)
@@ -18,6 +19,7 @@ val prepareSnapshotStubs by tasks.registering {
     doLast {
         val output = snapshotStubs.get().asFile
         output.parentFile.mkdirs()
+        Files.deleteIfExists(output.toPath())
         MockableJarGenerator(false).createMockableJar(snapshotFramework.get().asFile, output)
     }
 }
@@ -38,8 +40,8 @@ android {
         applicationId = "net.adnan120hz.camera26"
         minSdk = 29
         targetSdk = 35
-        versionCode = 8
-        versionName = "2.1.0"
+        versionCode = 9
+        versionName = "2.2.0"
     }
 
     buildTypes {

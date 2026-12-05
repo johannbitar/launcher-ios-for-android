@@ -1,15 +1,15 @@
 package net.adnan120hz.camera26
 
+import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -44,20 +44,22 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -95,11 +97,11 @@ class CameraActions(
     val onToggleGrid: () -> Unit,
     val onToggleNight: () -> Unit,
     val onToggleHdr: () -> Unit = {},
+    val onToggleAutoEnhance: () -> Unit = {},
     val onToggleMaxDetail: () -> Unit = {},
     val onThumbnailTap: () -> Unit,
     /** Cancel an in-progress panorama sweep (guide ✕). Default: no-op. */
-    val onPanoCancel: () -> Unit = {},
-    val onToggleAutoEnhance: () -> Unit = {}
+    val onPanoCancel: () -> Unit = {}
 )
 
 @Composable
@@ -115,14 +117,14 @@ fun ShutterButton(
     val latestActions by rememberUpdatedState(actions)
     val recording = state.isRecording || state.timelapseRunning || state.panoSweeping
     val innerSize by animateDpAsState(
-        targetValue = if (recording) 32.dp else 62.dp,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        targetValue = if (recording) 30.dp else 62.dp,
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMedium),
         label = "shutterInner"
     )
     Box(
         modifier
-            .size(78.dp)
-            .scale(pressScale.value)
+            .size(80.dp)
+            .graphicsLayer { scaleX = pressScale.value; scaleY = pressScale.value }
             .semantics {
                 role = Role.Button
                 contentDescription = when {
@@ -140,10 +142,7 @@ fun ShutterButton(
                     while (true) {
                         awaitFirstDown(requireUnconsumed = false)
                         scope.launch {
-                            pressScale.animateTo(
-                                0.92f,
-                                spring(dampingRatio = Spring.DampingRatioMediumBouncy)
-                            )
+                            pressScale.animateTo(0.94f, spring(dampingRatio = 0.88f))
                         }
                         val released = withTimeoutOrNull(380) { waitForUpOrCancellation() != null }
                         if (released == null) {
@@ -154,10 +153,7 @@ fun ShutterButton(
                             latestActions.onShutterTap()
                         }
                         scope.launch {
-                            pressScale.animateTo(
-                                1f,
-                                spring(dampingRatio = Spring.DampingRatioMediumBouncy)
-                            )
+                            pressScale.animateTo(1f, spring(dampingRatio = 0.88f))
                         }
                     }
                 }
@@ -165,7 +161,7 @@ fun ShutterButton(
         contentAlignment = Alignment.Center
     ) {
         if (dottedRing) {
-            androidx.compose.foundation.Canvas(Modifier.size(86.dp)) {
+            Canvas(Modifier.size(76.dp)) {
                 drawCircle(
                     Color.White.copy(alpha = 0.85f),
                     radius = size.minDimension / 2f - 2.dp.toPx(),
@@ -180,15 +176,14 @@ fun ShutterButton(
         } else {
             Box(
                 Modifier
-                    .size(78.dp)
-                    .background(GlassPillBrush, CircleShape)
-                    .border(2.dp, GlassRim, CircleShape)
+                    .size(76.dp)
+                    .border(2.dp, Color.White.copy(alpha = if (recording) 0.58f else 0.88f), CircleShape)
             )
         }
         val innerColor =
             if (state.mode == CamMode.VIDEO ||
                 state.mode == CamMode.TIME_LAPSE || recording
-            ) Color(0xFFFF3B30) else Color.White
+            ) Color(0xFFFF4D48) else Color(0xFFF8F8F7)
         Box(
             Modifier
                 .size(innerSize)
@@ -210,12 +205,14 @@ fun ThumbnailButton(
         Spacer(modifier.size(46.dp))
         return
     }
+    val shape = RoundedCornerShape(13.dp)
     Box(
         modifier
             .size(46.dp)
-            .clip(CircleShape)
+            .clip(shape)
             .background(Color(0xFF2C2C2E))
-            .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+            .border(1.dp, GlassRim, shape)
+            .semantics { contentDescription = "Open last capture" }
             .clickable { actions.onThumbnailTap() },
         contentAlignment = Alignment.Center
     ) {
@@ -234,88 +231,58 @@ fun FlipButton(actions: CameraActions, modifier: Modifier = Modifier) {
         modifier
             .size(46.dp)
             .clip(CircleShape)
-            .background(GlassPillBrush)
-            .border(1.dp, GlassRim, CircleShape)
+            .background(Color.White.copy(alpha = 0.08f))
+            .semantics { contentDescription = "Switch camera" }
             .clickable { actions.onFlip() },
         contentAlignment = Alignment.Center
     ) {
-        FlipGlyph(Color.White, Modifier.size(26.dp))
+        FlipGlyph(Color.White, Modifier.size(22.dp))
     }
 }
 
 @Composable
-fun QuickZoomButtons(
-    state: CameraState,
-    actions: CameraActions,
-    modifier: Modifier = Modifier
-) {
+private fun QuickZoomButtons(state: CameraState, actions: CameraActions) {
     val stops = state.quickStops()
-    val latestActions by rememberUpdatedState(actions)
-    val selectedStop = stops.minByOrNull { abs(it - state.zoomRatio) }
     Row(
-        modifier
-            .alpha(if (state.dialVisible) 0f else 1f)
-            .then(if (state.dialVisible) Modifier.clearAndSetSemantics {} else Modifier)
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        Modifier
+            .clip(CircleShape)
+            .background(GlassPillBrush)
+            .border(1.dp, GlassRim, CircleShape)
+            .padding(horizontal = 3.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         stops.forEach { stop ->
-            val active = stop == selectedStop
+            val active = abs(state.zoomRatio - stop) < 0.05f
             Box(
                 Modifier
-                    .size(42.dp)
+                    .size(43.dp, 44.dp)
                     .clip(CircleShape)
-                    .background(if (active) Color.Black.copy(alpha = 0.72f) else Color.Black.copy(alpha = 0.38f))
-                    .border(0.5.dp, Color.White.copy(alpha = if (active) 0.26f else 0.12f), CircleShape)
-                    .semantics {
-                        role = Role.Button
-                        contentDescription = "Zoom " + formatRatioLabel(stop)
-                        onClick { latestActions.onZoomTo(stop); true }
-                        onLongClick { latestActions.onDialShow(); true }
-                    }
-                    .pointerInput(state, stop) {
-                        val sensitivity = 148.dp.toPx()
-                        awaitEachGesture {
-                            val down = awaitFirstDown()
-                            down.consume()
-                            val released = withTimeoutOrNull(320L) {
-                                waitForUpOrCancellation() != null
-                            }
-                            if (released == true) {
-                                latestActions.onZoomTo(stop)
-                            } else if (released == null) {
-                                // Keep this pointer node mounted beneath the wheel.
-                                // The same finger can continue the gesture immediately.
-                                state.zoomDialDragging = true
-                                latestActions.onDialShow()
-                                var ratio = state.zoomRatio
-                                latestActions.onZoomDial(ratio)
-                                try {
-                                    while (true) {
-                                        val event = awaitPointerEvent()
-                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                        if (!change.pressed) { change.consume(); break }
-                                        val dx = change.position.x - change.previousPosition.x
-                                        change.consume()
-                                        if (dx != 0f) {
-                                            ratio = zoomAfterDrag(ratio, dx, sensitivity, state.dialMin, state.dialMax)
-                                            latestActions.onZoomDial(ratio)
-                                        }
-                                    }
-                                } finally {
-                                    state.zoomDialDragging = false
-                                }
-                            }
-                        }
-                    },
+                    .background(if (active) Color.White.copy(alpha = 0.13f) else Color.Transparent)
+                    .semantics { onLongClick(label = "Open zoom dial") { actions.onDialShow(); true } }
+                    .clickable { actions.onZoomTo(stop) },
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    if (active) formatZoomValue(state.zoomRatio) else formatRatioLabel(stop),
-                    color = if (active) CameraAccent else Color.White,
-                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1
-                )
+                Text(formatRatioLabel(stop), color = if (active) CameraAccent else Color.White,
+                    fontSize = 12.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+            }
+        }
+        if (state.dialMax > state.dialMin) {
+            Box(
+                Modifier
+                    .size(40.dp, 44.dp)
+                    .clip(CircleShape)
+                    .semantics { contentDescription = "Open zoom dial" }
+                    .clickable(onClick = actions.onDialShow),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(Modifier.size(17.dp, 12.dp)) {
+                    for (i in 0..4) {
+                        val x = size.width * i / 4f
+                        val top = if (i == 2) 0f else size.height * 0.38f
+                        drawLine(Color.White.copy(alpha = if (i == 2) 1f else 0.62f),
+                            Offset(x, top), Offset(x, size.height), 1.dp.toPx())
+                    }
+                }
             }
         }
     }
@@ -759,6 +726,7 @@ fun ResolutionCard(state: CameraState, actions: CameraActions, modifier: Modifie
     val timeLapse = state.mode == CamMode.TIME_LAPSE
     val formats = if (timeLapse) state.timeLapseFormats else state.videoResOptions
     val selected = if (timeLapse) state.timeLapseFormat else state.videoRes
+    val clipboard = LocalClipboardManager.current
     Column(
         modifier
             .clip(RoundedCornerShape(24.dp))
@@ -791,45 +759,88 @@ fun ResolutionCard(state: CameraState, actions: CameraActions, modifier: Modifie
         if (formats.isEmpty()) {
             Text("Video formats are unavailable for this lens.", color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
         }
-        if (!timeLapse && formats.none { it.qualityName == EIGHT_K_QUALITY }) {
-            Text(state.eightKStatus, color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
+        if (!timeLapse) {
+            if (!state.facingFront && formats.none { it.qualityName == EIGHT_K_QUALITY }) {
+                Text(state.eightKStatus, color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
+            }
+            OptionChip("Copy camera report", false) {
+                val report = buildString {
+                    appendLine("Camera26 video capabilities")
+                    appendLine("${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}")
+                    appendLine("${if (state.facingFront) "Front" else "Rear"} camera ${state.videoCameraId ?: "unknown"}")
+                    appendLine(state.eightKStatus)
+                    for (format in formats) {
+                        val rates = format.frameRates.joinToString { if (it == 0) "profile default" else "$it fps" }
+                        appendLine("${format.label} · $rates")
+                    }
+                }
+                clipboard.setText(AnnotatedString(report.trimEnd()))
+            }
         }
     }
 }
 
 @Composable
-fun ZoomDial(
-    state: CameraState,
-    onZoom: (Float) -> Unit,
-    onDone: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val zoom by rememberUpdatedState(onZoom)
-    val done by rememberUpdatedState(onDone)
-    val gesture = Modifier.pointerInput(state) {
-        val sensitivity = 148.dp.toPx()
-        var ratio = 1f
-        detectHorizontalDragGestures(
-            onDragStart = {
-                ratio = state.zoomRatio
+internal fun ZoomControls(state: CameraState, actions: CameraActions) {
+    val latestActions by rememberUpdatedState(actions)
+    Box(
+        Modifier.pointerInput(state) {
+            val sensitivity = 148.dp.toPx()
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                if (state.dialMax <= state.dialMin) return@awaitEachGesture
+
+                var initialDelta = 0f
+                val adjusting = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                    do {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val touch = event.changes.firstOrNull { it.id == down.id }
+                        if (touch == null || !touch.pressed || touch.isConsumed ||
+                            event.changes.count { it.pressed } > 1
+                        ) return@withTimeoutOrNull false
+                        val distance = touch.position - down.position
+                        val slop = viewConfiguration.touchSlop
+                        if (abs(distance.y) > slop && abs(distance.y) > abs(distance.x)) {
+                            return@withTimeoutOrNull false
+                        }
+                        if (abs(distance.x) > slop) {
+                            initialDelta = kotlin.math.sign(distance.x) * (abs(distance.x) - slop)
+                            touch.consume()
+                        }
+                    } while (initialDelta == 0f)
+                    true
+                } ?: true
+                if (!adjusting) return@awaitEachGesture
+
+                // The input node stays mounted when the rail changes to the dial.
+                // Keep the same pointer even if the controls grow under the finger.
                 state.zoomDialDragging = true
-            },
-            onDragEnd = {
-                state.zoomDialDragging = false
-                done()
-            },
-            onDragCancel = {
-                state.zoomDialDragging = false
-                done()
-            },
-            onHorizontalDrag = { change, dx ->
-                change.consume()
-                ratio = zoomAfterDrag(ratio, dx, sensitivity, state.dialMin, state.dialMax)
-                zoom(ratio)
+                latestActions.onDialShow()
+                var ratio = state.zoomRatio
+                fun adjust(dx: Float) {
+                    ratio = zoomAfterDrag(ratio, dx, sensitivity, state.dialMin, state.dialMax)
+                    latestActions.onZoomDial(ratio)
+                }
+                try {
+                    adjust(initialDelta)
+                    while (state.dialVisible) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val touch = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (touch.isConsumed || event.changes.count { it.pressed } > 1) break
+                        val dx = touch.position.x - touch.previousPosition.x
+                        touch.consume()
+                        if (!touch.pressed) break
+                        if (dx != 0f) adjust(dx)
+                    }
+                } finally {
+                    state.zoomDialDragging = false
+                }
             }
-        )
+        },
+        contentAlignment = Alignment.Center
+    ) {
+        if (state.dialVisible) ArcDial(state) else QuickZoomButtons(state, actions)
     }
-    ArcDial(state, modifier.then(gesture))
 }
 
 /**

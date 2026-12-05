@@ -1,7 +1,6 @@
 package net.adnan120hz.camera26
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -27,15 +27,15 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.cos
-import kotlin.math.ln
 import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.sin
 
 internal fun zoomFraction(ratio: Float, min: Float, max: Float): Float =
     if (min > 0f && max > min) (ln(ratio.coerceIn(min, max) / min) / ln(max / min)).coerceIn(0f, 1f)
     else 0f
 
-/** Move ticks and zoom by a consistent multiplicative amount; never queue overscroll. */
+/** Apply pointer movement in logarithmic zoom space without accumulating movement at the limits. */
 internal fun zoomAfterDrag(ratio: Float, dx: Float, sensitivity: Float, min: Float, max: Float): Float {
     if (!min.isFinite() || !max.isFinite() || min <= 0f || max < min) return ratio
     val start = if (ratio.isFinite()) ratio.coerceIn(min, max) else min
@@ -45,7 +45,7 @@ internal fun zoomAfterDrag(ratio: Float, dx: Float, sensitivity: Float, min: Flo
 
 @Composable
 fun ArcDial(state: CameraState, modifier: Modifier = Modifier) {
-    val shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
+    val shape = RoundedCornerShape(22.dp)
     val label by remember(state) { derivedStateOf { formatZoomValue(state.zoomRatio) } }
     val textMeasurer = rememberTextMeasurer()
     val min = state.dialMin
@@ -54,11 +54,16 @@ fun ArcDial(state: CameraState, modifier: Modifier = Modifier) {
     Box(
         modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp)
-            .height(112.dp)
+            .padding(horizontal = 16.dp)
+            .height(96.dp)
             .clip(shape)
-            .background(GlassPanelBrush)
-            .border(1.dp, GlassRim, shape)
+            .background(
+                Brush.verticalGradient(
+                    0f to Color(0x78202023),
+                    0.58f to Color(0xCB141416),
+                    1f to Color(0xEF111113)
+                )
+            )
             .drawWithCache {
                 val center = Offset(size.width / 2f, size.height * 2.05f)
                 val radius = size.height * 1.64f
@@ -97,14 +102,14 @@ fun ArcDial(state: CameraState, modifier: Modifier = Modifier) {
                         }
                     }
                     for ((angle, layout) in markers) {
-                        val position = at(angle - shift, radius - 27.dp.toPx())
+                        val position = at(angle - shift, radius - 26.dp.toPx())
                         if (position.x > 15.dp.toPx() && position.x < size.width - 15.dp.toPx()) {
                             drawText(layout, topLeft = position - Offset(layout.size.width / 2f, layout.size.height / 2f))
                         }
                     }
                     drawLine(
                         CameraAccent, Offset(center.x, needleTop),
-                        Offset(center.x, needleTop + 17.dp.toPx()), 2.dp.toPx(), cap = StrokeCap.Round
+                        Offset(center.x, needleTop + 15.dp.toPx()), 2.dp.toPx(), cap = StrokeCap.Round
                     )
                 }
             },
@@ -112,7 +117,7 @@ fun ArcDial(state: CameraState, modifier: Modifier = Modifier) {
     ) {
         Text(
             label,
-            modifier = Modifier.padding(top = 10.dp),
+            modifier = Modifier.padding(top = 8.dp),
             color = CameraAccent,
             fontSize = 17.sp,
             fontWeight = FontWeight.Bold

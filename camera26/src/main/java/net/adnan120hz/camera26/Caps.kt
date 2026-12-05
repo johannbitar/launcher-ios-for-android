@@ -65,7 +65,7 @@ fun formatZoomValue(ratio: Float): String {
     return if (tenths % 10 == 0) "${tenths / 10}×" else "${tenths / 10f}×"
 }
 
-private fun eqFocalMm(chars: CameraCharacteristics): Float {
+internal fun eqFocalMm(chars: CameraCharacteristics): Float {
     val focals = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS) ?: return 0f
     if (focals.isEmpty()) return 0f
     val size = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: return 0f

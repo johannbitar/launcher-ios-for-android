@@ -13,6 +13,7 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
+import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
@@ -28,6 +29,8 @@ import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
 /** Camera2 sends full-size frames directly to the hardware recorder. */
@@ -54,10 +57,13 @@ internal class EightKRecorder(
     private var recording: RecordingFile? = null
     private var opening = false
     private var previewOpened = false
+    private var unavailableReported = false
     private var closing = false
     private var onClosed: (() -> Unit)? = null
     private var sessionVersion = 0
     private var zoom = 1f
+    private val pendingZoom = AtomicReference(1f)
+    private val zoomScheduled = AtomicBoolean(false)
     private var torch = false
     private var exposure = 0
 
@@ -203,8 +209,14 @@ internal class EightKRecorder(
                     session = capture
                     request = builder
                     try {
-                        builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
-                        if (file != null) builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, profile.aeRange)
+                        if (chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
+                                ?.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO) == true
+                        ) {
+                            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                        }
+                        if (file != null) profile.aeRange?.let {
+                            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it)
+                        }
                         if (profile.opticalStabilization) {
                             builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
                         }
@@ -218,13 +230,13 @@ internal class EightKRecorder(
                             main.execute { onStarted() }
                         }
                     } catch (error: Exception) {
-                        failConfiguration(file, error)
+                        failConfiguration(error)
                     }
                 }
 
                 override fun onConfigureFailed(capture: CameraCaptureSession) {
                     capture.close()
-                    if (!closing && version == sessionVersion) failConfiguration(file, null)
+                    if (!closing && version == sessionVersion) failConfiguration(null)
                 }
             }
             val outputs = surfaces.map { surface ->
@@ -241,16 +253,14 @@ internal class EightKRecorder(
                 SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, { handler.post(it) }, callback)
             )
         } catch (error: Exception) {
-            failConfiguration(file, error)
+            failConfiguration(error)
         }
     }
 
-    private fun failConfiguration(file: RecordingFile?, error: Exception?) {
-        if (file == null) reportUnavailable(error)
-        else {
-            if (error != null) Log.w(TAG, "Could not start 8K recording", error)
-            recordingFailed()
-        }
+    private fun failConfiguration(error: Exception?) {
+        closeCaptureSession()
+        finishRecording(keep = false)
+        reportUnavailable(error)
     }
 
     private fun recordingFailed() {
@@ -275,7 +285,7 @@ internal class EightKRecorder(
         val saved = keep && file.started && runCatching { file.recorder.stop() }.isSuccess
         runCatching { file.recorder.release() }
         runCatching { file.descriptor.close() }
-        val published = saved && runCatching {
+        val published = saved && hasFullResolution(file.uri) && runCatching {
             val values = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
             resolver.update(file.uri, values, null, null) == 1
         }.getOrDefault(false)
@@ -283,7 +293,34 @@ internal class EightKRecorder(
         main.execute { onFinished(file.uri.takeIf { published }) }
     }
 
-    fun setZoom(ratio: Float) = updateRequest { zoom = ratio.coerceIn(1f, profile.maxZoom.coerceAtLeast(1f)) }
+    private fun hasFullResolution(uri: Uri): Boolean = runCatching {
+        resolver.openFileDescriptor(uri, "r")?.use { file ->
+            val metadata = MediaMetadataRetriever()
+            try {
+                metadata.setDataSource(file.fileDescriptor)
+                val width = metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
+                val height = metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
+                val duration = metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                width == profile.size.width && height == profile.size.height && duration != null && duration > 0
+            } finally {
+                metadata.release()
+            }
+        } == true
+    }.getOrDefault(false)
+
+    fun setZoom(ratio: Float) {
+        pendingZoom.set(ratio.coerceIn(1f, profile.maxZoom.coerceAtLeast(1f)))
+        if (zoomScheduled.compareAndSet(false, true)) {
+            handler.post {
+                zoomScheduled.set(false)
+                val latest = pendingZoom.get()
+                if (!closing && latest != zoom) {
+                    zoom = latest
+                    runCatching { submitPreview() }
+                }
+            }
+        }
+    }
     fun setTorch(on: Boolean) = updateRequest { torch = profile.torch && on }
     fun setExposure(index: Int) = updateRequest { exposure = index }
 
@@ -361,6 +398,8 @@ internal class EightKRecorder(
     }
 
     private fun reportUnavailable(error: Exception? = null) {
+        if (closing || unavailableReported) return
+        unavailableReported = true
         if (error != null) Log.w(TAG, "8K camera unavailable", error)
         main.execute { onUnavailable() }
     }

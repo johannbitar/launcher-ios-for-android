@@ -69,7 +69,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -78,7 +77,7 @@ import kotlinx.coroutines.launch
  * The live preview always ends at the top of this strip; CameraScreen
  * reserves exactly this much room so shutter and pills sit on black.
  */
-internal const val BOTTOM_STRIP_HEIGHT_DP = 166f
+internal const val BOTTOM_STRIP_HEIGHT_DP = 136f
 
 /** Extra strip height while the PORTRAIT lighting wheel rides the strip. */
 internal const val PORTRAIT_BAR_HEIGHT_DP = 80f
@@ -186,19 +185,24 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                                             color = CameraAccent, fontSize = 11.sp, maxLines = 1)
                                     }
                                 }
-                            } else if (state.mode == CamMode.PHOTO &&
-                                (state.hdrExtAvailable || state.useMaxPhotoDetail)
-                            ) {
-                                GlassPill(
-                                    Modifier.height(42.dp).clickable {
-                                        if (state.useMaxPhotoDetail) actions.onOpenSheet(SheetKind.GRID)
-                                        else actions.onToggleHdr()
+                            } else if (state.mode == CamMode.PHOTO) {
+                                val qualityLabel = when {
+                                    !state.sessionBound -> null
+                                    state.useMaxPhotoDetail -> "Max detail"
+                                    state.ultraHdrActive -> "Ultra HDR"
+                                    state.appliedExtension == androidx.camera.extensions.ExtensionMode.AUTO -> "Auto scene"
+                                    state.appliedExtension == androidx.camera.extensions.ExtensionMode.HDR -> "HDR"
+                                    else -> null
+                                }
+                                if (qualityLabel != null) {
+                                    GlassPill(
+                                        Modifier.height(42.dp).clickable {
+                                            actions.onOpenSheet(SheetKind.GRID)
+                                        }
+                                    ) {
+                                        Text(qualityLabel, color = CameraAccent,
+                                            fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                     }
-                                ) {
-                                    val text = if (state.useMaxPhotoDetail) "Max detail" else "HDR"
-                                    val active = state.useMaxPhotoDetail || state.hdrOn
-                                    Text(text, color = if (active) CameraAccent else Color.White,
-                                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             } else {
                                 Spacer(Modifier.width(1.dp))
@@ -321,15 +325,7 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                         .padding(bottom = 10.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    // Keep the original touch target alive when the dial appears.
-                    // New gestures hit the wheel; an existing hold keeps its pointer.
-                    QuickZoomButtons(
-                        state, actions,
-                        Modifier.align(Alignment.BottomCenter).padding(vertical = 6.dp)
-                    )
-                    if (state.dialVisible) {
-                        ZoomDial(state, actions.onZoomDial, onDone = {})
-                    }
+                    ZoomControls(state, actions)
                     // Expand (⤢): front camera only (user rule) — never on
                     // the back camera's zoom row. Flips the letterboxed
                     // preview to full-bleed; capture is unaffected.
@@ -360,28 +356,27 @@ fun Controls26(state: CameraState, actions: CameraActions) {
                     .fillMaxWidth()
                     .background(ControlDeckBrush)
                     .navigationBarsPadding()
-                    .padding(bottom = 20.dp)
+                    .padding(bottom = 8.dp)
             ) {
                 if (state.mode == CamMode.PORTRAIT && state.sheet == SheetKind.NONE) {
                     PortraitLightBar(state)
                 }
                 Box(
-                    Modifier.fillMaxWidth().padding(top = 8.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 28.dp).padding(top = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
+                    ThumbnailButton(state, actions, Modifier.align(Alignment.CenterStart))
                     ShutterButton(
                         state, actions,
                         dottedRing = state.mode == CamMode.TIME_LAPSE && !state.timelapseRunning
                     )
+                    FlipButton(actions, Modifier.align(Alignment.CenterEnd))
                 }
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Box(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 2.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    ThumbnailButton(state, actions)
-                    ModeCarouselPill(state, actions, Modifier.weight(1f))
-                    FlipButton(actions)
+                    ModeRail(state, actions)
                 }
             }
         }
@@ -570,24 +565,19 @@ internal fun nextAvailableModeIndex(
 }
 
 @Composable
-private fun ModeCarouselPill(state: CameraState, actions: CameraActions, modifier: Modifier = Modifier) {
+private fun ModeRail(state: CameraState, actions: CameraActions) {
     val modes = CamMode.entries
     val latestActions by rememberUpdatedState(actions)
     val scope = rememberCoroutineScope()
-    var settleJob by remember { mutableStateOf<Job?>(null) }
-    val shape = RoundedCornerShape(50)
+    var settleJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     BoxWithConstraints(
-        modifier
+        Modifier
             .fillMaxWidth()
-            .height(46.dp)
-            .clip(shape)
-            .background(GlassPillBrush)
-            .border(0.5.dp, GlassRim, shape)
+            .height(40.dp)
             .pointerInput(state) {
                 var swipe = 0f
                 fun finish() {
                     state.carouselPressed = false
-                    settleJob?.cancel()
                     settleJob = scope.launch {
                         Animatable(state.carouselDragPx).animateTo(
                             0f, spring(dampingRatio = 1f, stiffness = Spring.StiffnessMedium)
@@ -598,7 +588,6 @@ private fun ModeCarouselPill(state: CameraState, actions: CameraActions, modifie
                     onDragStart = {
                         settleJob?.cancel()
                         swipe = 0f
-                        state.carouselDragPx = 0f
                         state.carouselPressed = true
                     },
                     onHorizontalDrag = { change, amount ->
@@ -618,56 +607,56 @@ private fun ModeCarouselPill(state: CameraState, actions: CameraActions, modifie
                     },
                     onDragCancel = { finish() }
                 )
-            },
-        contentAlignment = Alignment.Center
+            }
     ) {
-        val itemWidth = maxWidth / 2.7f
-        val position by animateFloatAsState(
-            targetValue = modes.indexOf(state.mode).toFloat(),
-            animationSpec = spring(dampingRatio = 1f, stiffness = Spring.StiffnessMedium),
-            label = "mode position"
+        val width = maxWidth / modes.size
+        val position by animateDpAsState(
+            targetValue = width * modes.indexOf(state.mode) + (width - 16.dp) / 2,
+            animationSpec = spring(dampingRatio = 0.92f, stiffness = Spring.StiffnessMedium),
+            label = "selected mode"
         )
         val pressScale by animateFloatAsState(
             targetValue = if (state.carouselPressed) 0.96f else 1f,
-            animationSpec = spring(dampingRatio = 1f),
+            animationSpec = spring(dampingRatio = 0.9f),
             label = "mode press"
         )
         Box(
             Modifier
-                .width(itemWidth)
-                .height(38.dp)
+                .align(Alignment.BottomStart)
+                .padding(bottom = 2.dp)
+                .offset {
+                    val max = (maxWidth - 16.dp).roundToPx().coerceAtLeast(0)
+                    IntOffset((position.roundToPx() + state.carouselDragPx * 0.16f).roundToInt().coerceIn(0, max), 0)
+                }
+                .size(16.dp, 2.dp)
                 .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
-                .background(ActiveGlassBrush, shape)
-                .border(0.5.dp, GlassRim, shape)
+                .background(CameraAccent, CircleShape)
         )
-        modes.forEachIndexed { index, mode ->
-            val active = state.mode == mode
-            val available = state.modeAvailable(mode)
-            Box(
-                Modifier
-                    .offset {
-                        val step = itemWidth.toPx()
-                        val drag = state.carouselDragPx.coerceIn(-step, step) * 0.65f
-                        IntOffset(((index - position) * step + drag).roundToInt(), 0)
-                    }
-                    .width(itemWidth)
-                    .height(44.dp)
-                    .clickable(enabled = available) {
-                        if (active) latestActions.onOpenSheet(SheetKind.GRID) else latestActions.onModeSelect(mode)
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    if (mode == CamMode.TIME_LAPSE) "LAPSE" else mode.label,
-                    color = when {
-                        active -> CameraAccent
-                        !available -> Color.White.copy(alpha = 0.35f)
-                        else -> Color.White.copy(alpha = 0.86f)
-                    },
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1
-                )
+        Row(Modifier.fillMaxSize()) {
+            modes.forEach { mode ->
+                val active = state.mode == mode
+                val available = state.modeAvailable(mode)
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clickable(enabled = available) {
+                            if (active) actions.onOpenSheet(SheetKind.GRID) else actions.onModeSelect(mode)
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        if (mode == CamMode.TIME_LAPSE) "Lapse" else mode.label.lowercase().replaceFirstChar { it.uppercase() },
+                        color = when {
+                            active -> CameraAccent
+                            !available -> Color.White.copy(alpha = 0.35f)
+                            else -> Color.White.copy(alpha = 0.76f)
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
             }
         }
     }
@@ -748,7 +737,7 @@ private fun Sheet26(state: CameraState, actions: CameraActions, modifier: Modifi
                     SheetKind.APERTURE, SheetKind.ACTION, SheetKind.CONFIG -> {
                         Column {
                             Text(
-                                "‹  Controls",
+                                "‹  Kontrol",
                                 color = Color.White.copy(alpha = 0.65f),
                                 fontSize = 13.sp,
                                 modifier = Modifier
@@ -782,11 +771,6 @@ private fun SheetGrid26(state: CameraState, actions: CameraActions) {
     when (state.mode) {
         CamMode.PHOTO -> {
             items += flashItem
-            if (state.autoExtAvailable) {
-                items += SheetItem("AUTO ENHANCE", state.autoEnhance, actions.onToggleAutoEnhance) { c ->
-                    AspectGlyph(c, "AUTO", Modifier.size(28.dp))
-                }
-            }
             if (state.caps.highDetailPhoto && !state.facingFront && state.desiredSessionId == null) {
                 items += SheetItem("MAX DETAIL", state.useMaxPhotoDetail, actions.onToggleMaxDetail) { c ->
                     AspectGlyph(c, "HQ", Modifier.size(28.dp))
@@ -795,6 +779,11 @@ private fun SheetGrid26(state: CameraState, actions: CameraActions) {
             if (state.hdrExtAvailable) {
                 items += SheetItem("HDR", state.hdrOn, actions.onToggleHdr) { c ->
                     AspectGlyph(c, "HDR", Modifier.size(28.dp))
+                }
+            }
+            if (state.autoExtAvailable) {
+                items += SheetItem("AUTO SCENE", state.autoEnhance, actions.onToggleAutoEnhance) { c ->
+                    ApertureGlyph(c, Modifier.size(28.dp))
                 }
             }
             items += SheetItem("TIMER", state.timerSec > 0,
@@ -840,7 +829,7 @@ private fun SheetGrid26(state: CameraState, actions: CameraActions) {
                 }
             } else {
                 SheetItem("ACTION", false,
-                    { state.toast = "Action stabilization is not supported on this device" },
+                    { state.toast = "Stabilisasi ACTION tidak didukung di perangkat ini" },
                     enabled = false) { c -> RunnerGlyph(c, Modifier.size(28.dp), off = true) }
             }
         }
@@ -912,7 +901,7 @@ private fun SheetGrid26(state: CameraState, actions: CameraActions) {
             )
             Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 10.dp)) {
                 Text(
-                    "Background blur intensity",
+                    "Intensitas blur latar",
                     color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp
                 )
                 Spacer(Modifier.height(8.dp))

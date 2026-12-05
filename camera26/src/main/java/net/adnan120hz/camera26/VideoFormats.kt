@@ -18,7 +18,7 @@ import androidx.camera.core.DynamicRange
 import androidx.camera.video.Quality
 import androidx.camera.video.QualitySelector
 import androidx.camera.video.Recorder
-import kotlin.math.roundToInt
+import kotlin.math.abs
 
 internal const val EIGHT_K_QUALITY = "8KUHD"
 
@@ -27,7 +27,7 @@ internal data class EightKProfile(
     val size: Size,
     val previewSize: Size,
     val fps: Int,
-    val aeRange: Range<Int>,
+    val aeRange: Range<Int>?,
     val encoder: Int,
     val bitrate: Int,
     val sensorOrientation: Int,
@@ -40,10 +40,15 @@ internal data class EightKProfile(
 internal data class CameraVideoFormats(
     val options: List<VideoResOption>,
     val eightK: EightKProfile?,
-    val eightKStatus: String = "8K support not yet checked."
+    val eightKStatus: String
 )
 
-internal fun readVideoFormats(context: Context, info: CameraInfo): CameraVideoFormats {
+internal fun readVideoFormats(
+    context: Context,
+    info: CameraInfo,
+    includeAlternateMain: Boolean,
+    rejectedCameraIds: Set<String>
+): CameraVideoFormats {
     val cameraId = info.camera2Id()
     val manager = checkNotNull(context.getSystemService(CameraManager::class.java))
     val chars = manager.getCameraCharacteristics(cameraId)
@@ -74,100 +79,116 @@ internal fun readVideoFormats(context: Context, info: CameraInfo): CameraVideoFo
         VideoResOption(label, name, rates.ifEmpty { listOf(0) })
     }
 
-    val eightKReasons = mutableListOf<String>()
-    val rear = chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
-    val eightK = if (rear) {
-        findEightKProfile(cameraId, chars, aeRanges, eightKReasons)
-    } else null
-    val eightKStatus = when {
-        eightK != null -> "Native 7680 × 4320 at ${eightK.fps} fps reported; recording still needs a successful session."
-        !rear -> "8K is not exposed for the front camera."
-        else -> "Camera $cameraId: " + eightKReasons.joinToString(" • ")
-    }
-    val hlgQualities = runCatching { capabilities.getSupportedQualities(DynamicRange.HLG_10_BIT) }.getOrDefault(emptyList())
-    val hdr = listOf("UHD" to Quality.UHD, "FHD" to Quality.FHD).mapNotNull { (name, quality) ->
-        val standard = options.firstOrNull { it.qualityName == name } ?: return@mapNotNull null
-        if (quality !in hlgQualities || 30 !in standard.frameRates) return@mapNotNull null
-        VideoResOption("${standard.label} HDR", "${name}_HDR", listOf(30), DynamicRange.HLG_10_BIT)
+    val eightK = findEightKProfile(manager, cameraId, chars, includeAlternateMain, rejectedCameraIds)
+    val hdr = listOf(
+        Triple("HLG", "HDR", DynamicRange.HLG_10_BIT),
+        Triple("HDR10", "HDR10", DynamicRange.HDR10_10_BIT),
+        Triple("HDR10+", "HDR10P", DynamicRange.HDR10_PLUS_10_BIT)
+    ).flatMap { (label, name, range) ->
+        val supported = runCatching { capabilities.getSupportedQualities(range) }.getOrDefault(emptyList())
+        listOf("UHD" to Quality.UHD, "FHD" to Quality.FHD).mapNotNull { (qualityName, quality) ->
+            val standard = options.firstOrNull { it.qualityName == qualityName }
+            // Let the advertised HDR encoder profile choose the frame rate.
+            if (quality !in supported || standard == null) null
+            else VideoResOption("${standard.label} $label", "${qualityName}_$name", listOf(0), range)
+        }
     }
     return CameraVideoFormats(
-        options + hdr + listOfNotNull(eightK?.let { VideoResOption("8K", EIGHT_K_QUALITY, listOf(it.fps)) }),
-        eightK,
-        eightKStatus
+        options + hdr + listOfNotNull(eightK.profile?.let { VideoResOption("8K", EIGHT_K_QUALITY, listOf(it.fps)) }),
+        eightK.profile,
+        eightK.detail
     )
 }
 
+private enum class EightKStage { STREAM, PREVIEW, RATE, ENCODER, SESSION, AVAILABLE }
+
+private data class EightKProbe(
+    val stage: EightKStage,
+    val detail: String,
+    val profile: EightKProfile? = null
+)
+
 private fun findEightKProfile(
-    cameraId: String,
-    chars: CameraCharacteristics,
-    aeRanges: Array<out Range<Int>>,
-    reasons: MutableList<String>
-): EightKProfile? {
-    fun probe(map: StreamConfigurationMap?, maximum: Boolean): EightKProfile? {
-        val label = if (maximum) "Max-resolution map" else "Standard map"
-        if (map == null) {
-            reasons += "$label not exposed"
-            return null
+    manager: CameraManager,
+    activeId: String,
+    activeChars: CameraCharacteristics,
+    includeAlternateMain: Boolean,
+    rejectedCameraIds: Set<String>
+): EightKProbe {
+    if (activeChars.get(CameraCharacteristics.LENS_FACING) != CameraCharacteristics.LENS_FACING_BACK) {
+        return EightKProbe(EightKStage.STREAM, "8K recording requires a supported rear camera.")
+    }
+    val cameras = mutableListOf(activeId to activeChars)
+    val focalMm = eqFocalMm(activeChars)
+    if (includeAlternateMain && focalMm > 0f) {
+        // Only separately openable rear IDs with a main-lens field of view.
+        for (id in manager.cameraIdList.filter { it != activeId }) {
+            val chars = runCatching { manager.getCameraCharacteristics(id) }.getOrNull() ?: continue
+            if (chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK &&
+                abs(eqFocalMm(chars) / focalMm - 1f) <= 0.15f
+            ) cameras += id to chars
         }
-        return runCatching {
-            readEightKProfile(cameraId, chars, aeRanges, map, maximum) { reason ->
-                reasons += "$label: $reason"
+    }
+
+    var closest = EightKProbe(EightKStage.STREAM, "Android exposes no 7680 × 4320 recording stream for this lens.")
+    for ((cameraId, chars) in cameras) {
+        if (cameraId in rejectedCameraIds) {
+            closest = EightKProbe(EightKStage.SESSION, "The phone rejected the 8K recording session on camera $cameraId.")
+            continue
+        }
+        val maps = buildList {
+            chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.let { add(it to false) }
+            if (Build.VERSION.SDK_INT >= 31) {
+                chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION)
+                    ?.let { add(it to true) }
             }
-        }.getOrElse {
-            reasons += "$label: capability query failed"
-            null
+        }
+        for ((map, maximum) in maps) {
+            val probe = runCatching { readEightKProfile(cameraId, chars, map, maximum) }.getOrNull()
+                ?: continue
+            if (probe.profile != null) return probe
+            if (probe.stage > closest.stage) closest = probe
         }
     }
-    probe(chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP), false)?.let { return it }
-    if (Build.VERSION.SDK_INT >= 31) {
-        probe(chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION), true)?.let { return it }
-    }
-    return null
+    return closest
 }
 
 private fun readEightKProfile(
     cameraId: String,
     chars: CameraCharacteristics,
-    aeRanges: Array<out Range<Int>>,
     map: StreamConfigurationMap,
-    maximumSensorResolution: Boolean,
-    onReject: (String) -> Unit
-): EightKProfile? {
-    fun reject(reason: String): EightKProfile? { onReject(reason); return null }
+    maximumSensorResolution: Boolean
+): EightKProbe {
     val size = Size(7680, 4320)
     if (size !in map.getOutputSizes(MediaRecorder::class.java).orEmpty()) {
-        return reject("no public 7680 × 4320 recorder output")
+        return EightKProbe(EightKStage.STREAM, "Android exposes no 7680 × 4320 recording stream for this lens.")
     }
     val previewSize = map.getOutputSizes(SurfaceTexture::class.java).orEmpty()
         .filter { it.width <= 1280 && it.height <= 720 }
         .minByOrNull {
-            kotlin.math.abs(it.width.toDouble() / it.height - 16.0 / 9.0) * 10_000.0 +
+            abs(it.width.toDouble() / it.height - 16.0 / 9.0) * 10_000.0 +
                 (1280 - it.width)
-        } ?: return reject("no compatible preview stream")
+        } ?: return EightKProbe(EightKStage.PREVIEW, "Camera $cameraId exposes 8K without a compatible preview stream.")
     val declared = if (Build.VERSION.SDK_INT >= 31) {
         runCatching { CamcorderProfile.getAll(cameraId, CamcorderProfile.QUALITY_8KUHD) }
-            .getOrNull()?.videoProfiles?.firstOrNull { it.width == size.width && it.height == size.height }
+            .getOrNull()?.videoProfiles?.firstOrNull {
+                it.width == size.width && it.height == size.height && it.bitDepth == 8
+            }
             ?.let { RecorderProfile(it.frameRate, it.codec, it.bitrate) }
     } else null
     val duration = map.getOutputMinFrameDuration(MediaRecorder::class.java, size)
-    val fps = declared?.frameRate ?: run {
-        if (duration <= 0L) return reject("no usable 8K timing/profile information")
-        val reportedFps = (1_000_000_000.0 / duration).roundToInt()
-        listOf(30, 24).firstOrNull { it <= reportedFps && aeRanges.any { range -> range.upper == it } }
-            ?: return reject("no supported 24/30 fps 8K stream")
-    }
-    if (fps <= 0 || (duration > 0 && 1_000_000_000.0 / duration < fps - 0.5)) {
-        return reject("declared frame rate exceeds stream limit")
-    }
+    val aeRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES).orEmpty()
+    val fps = selectEightKFrameRate(declared?.frameRate, duration, aeRanges.map { it.lower..it.upper })
+        ?: return EightKProbe(EightKStage.RATE, "Camera $cameraId exposes 8K without a compatible recording frame rate.")
     val aeRange = aeRanges.filter { it.upper == fps }.maxByOrNull { it.lower }
-        ?: return reject("no compatible auto-exposure frame-rate range")
-    val codec = findVideoEncoder(size, fps, declared?.codec)
-        ?: return reject("no hardware H.264/HEVC encoder for native 8K at $fps fps")
-    val bitrate = (declared?.bitrate ?: 100_000_000).coerceIn(codec.bitrateRange.lower, codec.bitrateRange.upper)
+    val matchingProfile = declared?.takeIf { it.frameRate == fps }
+    val codec = findVideoEncoder(size, fps, matchingProfile?.codec)
+        ?: return EightKProbe(EightKStage.ENCODER, "No hardware encoder accepts 7680 × 4320 at $fps fps.")
+    val bitrate = (matchingProfile?.bitrate ?: 100_000_000).coerceIn(codec.bitrateRange.lower, codec.bitrateRange.upper)
     val maxZoom = if (Build.VERSION.SDK_INT >= 30) {
         chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.upper
     } else null
-    return EightKProfile(
+    val profile = EightKProfile(
         cameraId, size, previewSize, fps, aeRange, codec.encoder, bitrate,
         chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90,
         maximumSensorResolution,
@@ -176,6 +197,22 @@ private fun readEightKProfile(
         chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
             ?.contains(1) == true
     )
+    return EightKProbe(EightKStage.AVAILABLE, "8K at $fps fps is exposed on camera $cameraId.", profile)
+}
+
+internal fun selectEightKFrameRate(
+    declaredRate: Int?,
+    minFrameDurationNs: Long,
+    exposureRanges: List<IntRange>
+): Int? {
+    fun fits(rate: Int) = rate > 0 && (
+        minFrameDurationNs <= 0 || 1_000_000_000.0 / minFrameDurationNs >= rate - 0.5
+        )
+    if (declaredRate != null && fits(declaredRate)) return declaredRate
+    if (minFrameDurationNs <= 0) return null
+    return listOf(30, 24).firstOrNull { rate ->
+        fits(rate) && exposureRanges.any { it.last == rate }
+    }
 }
 
 private data class RecorderProfile(val frameRate: Int, val codec: Int, val bitrate: Int)

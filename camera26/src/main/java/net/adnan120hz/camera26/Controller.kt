@@ -11,6 +11,7 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Range
@@ -78,12 +79,15 @@ class CameraController(private val context: Context) {
     private var imageCapture: ImageCapture? = null
     private var videoCapture: VideoCapture<Recorder>? = null
     private var recording: Recording? = null
+    private val zoomRequests = ZoomRequests()
 
     /** Photo post-processing (portrait segmentation, grading) off the main thread. */
     private val processingExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     private var targetRotation = Surface.ROTATION_0
     var activeExtensionMode: Int = ExtensionMode.NONE
+        private set
+    var ultraHdrPhotoEnabled = false
         private set
     var videoStabilizationEnabled = false
         private set
@@ -113,9 +117,11 @@ class CameraController(private val context: Context) {
             provider?.unbindAll()
         } catch (e: Throwable) { /* already unbound */ }
         camera = null
+        zoomRequests.reset()
         imageCapture = null
         videoCapture = null
         activeExtensionMode = ExtensionMode.NONE
+        ultraHdrPhotoEnabled = false
         videoStabilizationEnabled = false
     }
 
@@ -173,6 +179,7 @@ class CameraController(private val context: Context) {
         mode: CamMode,
         aspect: PhotoAspect,
         maxPhotoDetail: Boolean,
+        preferUltraHdr: Boolean,
         videoQuality: Quality,
         videoRange: DynamicRange,
         fps: Int
@@ -189,12 +196,13 @@ class CameraController(private val context: Context) {
             extension: Int = ExtensionMode.NONE,
             photo: Boolean = includePhoto,
             video: Boolean = includeVideo,
-            stabilize: Boolean = true
+            stabilize: Boolean = true,
+            ultraHdr: Boolean = false
         ): Boolean = bindOnce(
             provider, owner, surfaceProvider, selector, extension,
             aspect, maxPhotoDetail, if (mode == CamMode.VIDEO) videoQuality else Quality.FHD,
             if (mode == CamMode.VIDEO) videoRange else DynamicRange.SDR,
-            if (mode == CamMode.VIDEO) fps else 0, photo, video, stabilize
+            if (mode == CamMode.VIDEO) fps else 0, photo, video, stabilize, ultraHdr
         )
 
         if (extensionMode != ExtensionMode.NONE) {
@@ -205,6 +213,12 @@ class CameraController(private val context: Context) {
                 return true
             }
         }
+        val ultraHdrSupported = preferUltraHdr && Build.VERSION.SDK_INT >= 34 && runCatching {
+            val info = base.filter(provider.availableCameraInfos).first()
+            ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR in
+                ImageCapture.getImageCaptureCapabilities(info).supportedOutputFormats
+        }.getOrDefault(false)
+        if (ultraHdrSupported && attempt(base, ultraHdr = true)) return true
         if (attempt(base)) return true
         if (includeVideo && attempt(base, stabilize = false)) return true
         if (sessionCameraId != null && attempt(default)) return true
@@ -226,7 +240,8 @@ class CameraController(private val context: Context) {
         fps: Int,
         withPhoto: Boolean,
         withVideo: Boolean,
-        stabilize: Boolean
+        stabilize: Boolean,
+        ultraHdr: Boolean
     ): Boolean {
         return try {
             val ratio = if (aspect == PhotoAspect.RATIO_16_9 || !withPhoto) {
@@ -252,6 +267,9 @@ class CameraController(private val context: Context) {
                 ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                     .setJpegQuality(100)
+                    .apply {
+                        if (ultraHdr) setOutputFormat(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR)
+                    }
                     .setIoExecutor(processingExecutor)
                     .setResolutionSelector(resolutions.build())
                     .setTargetRotation(targetRotation)
@@ -280,6 +298,7 @@ class CameraController(private val context: Context) {
             imageCapture = photo
             videoCapture = video
             activeExtensionMode = extension
+            ultraHdrPhotoEnabled = ultraHdr && photo != null
             videoStabilizationEnabled = stabilization
             true
         } catch (_: Exception) {
@@ -328,9 +347,18 @@ class CameraController(private val context: Context) {
     }
 
     fun applyZoomRatio(ratio: Float) {
-        try {
-            camera?.cameraControl?.setZoomRatio(ratio)
-        } catch (e: Throwable) { /* unsupported */ }
+        val active = camera ?: return
+        zoomRequests.offer(ratio)?.let { request -> submitZoom(active, request) }
+    }
+
+    private fun submitZoom(active: Camera, request: ZoomRequests.Request) {
+        val done = Runnable {
+            if (active === camera) {
+                zoomRequests.complete(request)?.let { next -> submitZoom(active, next) }
+            }
+        }
+        val result = runCatching { active.cameraControl.setZoomRatio(request.ratio) }.getOrNull()
+        if (result != null) result.addListener(done, mainExecutor) else done.run()
     }
 
     fun startFocus(point: MeteringPoint, lock: Boolean) {

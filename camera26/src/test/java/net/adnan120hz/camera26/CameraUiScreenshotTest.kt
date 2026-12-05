@@ -303,6 +303,20 @@ class CameraUiScreenshotTest {
     }
 
     @Test
+    fun videoFormatsWithout8k() {
+        val state = baseState(paparazzi.context).apply {
+            mode = CamMode.VIDEO
+            aspect = PhotoAspect.RATIO_16_9
+            videoResOptions = videoResOptions.filter { it.qualityName != EIGHT_K_QUALITY }
+            videoCameraId = "0"
+            eightKStatus = "Android exposes no 7680 × 4320 recording stream for this lens."
+            selectVideoFormat(videoResOptions.first())
+            sheet = SheetKind.RESOLUTION
+        }
+        paparazzi.snapshot { Harness(state) }
+    }
+
+    @Test
     fun zoomDialRest() {
         // Lens stops are ordered from the widest angle to the longest.
         val state = baseState(paparazzi.context).apply {

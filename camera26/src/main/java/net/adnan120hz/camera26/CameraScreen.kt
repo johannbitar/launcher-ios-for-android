@@ -58,10 +58,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -80,12 +80,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -168,23 +166,6 @@ private fun saveVideoFileToMediaStore(context: Context, file: File): Uri? {
 
 @Composable
 fun CameraScreen() {
-    // Screen-adaptive UI (core user complaint): every dp/sp dimension in the
-    // camera UI scales with the physical screen width, so small and large
-    // phones render proportionally instead of one fixed size for all.
-    // Base design width = 393 dp, scale clamped to a sane range.
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
-        val scale = (maxWidth.value / 393f).coerceIn(0.82f, 1.18f)
-        val base = LocalDensity.current
-        CompositionLocalProvider(
-            LocalDensity provides Density(base.density * scale, base.fontScale)
-        ) {
-            CameraScreenContent()
-        }
-    }
-}
-
-@Composable
-private fun CameraScreenContent() {
     val context = LocalContext.current
     val lifecycleOwner = remember { context as LifecycleOwner }
     val state = remember { CameraState(context) }
@@ -199,7 +180,7 @@ private fun CameraScreenContent() {
     var captureRotation by remember { mutableStateOf(Surface.ROTATION_0) }
 
     var eightKProfile by remember { mutableStateOf<EightKProfile?>(null) }
-    var eightKUnavailable by remember { mutableStateOf(false) }
+    var rejectedEightKCameraIds by remember { mutableStateOf(emptySet<String>()) }
     var eightKRecorder by remember { mutableStateOf<EightKRecorder?>(null) }
     var eightKTexture by remember { mutableStateOf<SurfaceTexture?>(null) }
     var eightKPreviewSize by remember { mutableStateOf(0 to 0) }
@@ -643,7 +624,7 @@ private fun CameraScreenContent() {
     fun applyZoom() {
         val ratio = state.zoomRatio
         when {
-            state.isEightK -> eightKRecorder?.setZoom(ratio)
+            state.isEightK -> eightKRecorder?.setZoom(ratio / state.currentSessionRatio)
             state.eisActive -> eisPipeline?.setZoom(ratio)
             state.sessionBound -> controller.applyZoomRatio(
                 (ratio / state.currentSessionRatio).coerceIn(state.sessionMinZoom, state.sessionMaxZoom)
@@ -654,12 +635,10 @@ private fun CameraScreenContent() {
     LaunchedEffect(controller) {
         var lastFrame = 0L
         snapshotFlow { state.zoomRatio }.conflate().collect {
-            // At most 60 camera commands per second, independent of touch or display refresh rate.
-            // The wheel itself still updates immediately on every pointer sample.
+            // Sample camera zoom once per display frame, up to 60 times per second.
+            // The wheel itself draws directly from the pointer position.
             var frame = withFrameNanos { it }
-            while (frame - lastFrame < 16_000_000L) {
-                frame = withFrameNanos { it }
-            }
+            while (frame - lastFrame < 16_000_000L) frame = withFrameNanos { it }
             lastFrame = frame
             applyZoom()
         }
@@ -673,6 +652,7 @@ private fun CameraScreenContent() {
         if (!state.modeAvailable(m)) return
         state.mode = m
         state.sheet = SheetKind.NONE
+        state.dialVisible = false
         state.countdown = null
         if (m == CamMode.VIDEO && !state.micGranted && !state.micAsked) {
             requestMic()
@@ -694,7 +674,10 @@ private fun CameraScreenContent() {
 
     val actions = CameraActions(
         onModeSelect = { m -> selectMode(m) },
-        onOpenSheet = { kind -> state.sheet = kind },
+        onOpenSheet = { kind ->
+            state.dialVisible = false
+            state.sheet = kind
+        },
         onCloseSheet = { state.sheet = SheetKind.NONE },
         onShutterTap = {
             when {
@@ -747,6 +730,7 @@ private fun CameraScreenContent() {
                 state.videoTorch = false
                 state.focusPoint = null
                 state.sheet = SheetKind.NONE
+                state.dialVisible = false
                 state.countdown = null
             }
         },
@@ -792,23 +776,12 @@ private fun CameraScreenContent() {
             state.gridOn = !state.gridOn
             state.persistAll()
         },
-        onToggleAutoEnhance = {
-            if (state.mode == CamMode.PHOTO && state.autoExtAvailable && !takingPhoto && !state.isRecording) {
-                state.autoEnhance = !state.autoEnhance
-                if (state.autoEnhance) {
-                    state.hdrOn = false
-                    state.nightOn = false
-                    state.maxPhotoDetail = false
-                }
-                state.persistAll()
-            }
-        },
         onToggleNight = {
             if (state.mode == CamMode.PHOTO && state.nightExtAvailable && !takingPhoto && !state.isRecording) {
                 state.nightOn = !state.nightOn
                 if (state.nightOn) {
-                    state.autoEnhance = false
                     state.hdrOn = false
+                    state.autoEnhance = false
                     state.maxPhotoDetail = false
                 }
                 state.persistAll()
@@ -818,8 +791,19 @@ private fun CameraScreenContent() {
             if (!takingPhoto && !state.isRecording) {
                 state.hdrOn = !state.hdrOn
                 if (state.hdrOn) {
-                    state.autoEnhance = false
                     state.nightOn = false
+                    state.autoEnhance = false
+                    state.maxPhotoDetail = false
+                }
+                state.persistAll()
+            }
+        },
+        onToggleAutoEnhance = {
+            if (state.mode == CamMode.PHOTO && state.autoExtAvailable && !takingPhoto && !state.isRecording) {
+                state.autoEnhance = !state.autoEnhance
+                if (state.autoEnhance) {
+                    state.nightOn = false
+                    state.hdrOn = false
                     state.maxPhotoDetail = false
                 }
                 state.persistAll()
@@ -832,9 +816,9 @@ private fun CameraScreenContent() {
                 } else {
                     state.maxPhotoDetail = !state.maxPhotoDetail
                     if (state.maxPhotoDetail) {
-                        state.autoEnhance = false
                         state.hdrOn = false
                         state.nightOn = false
+                        state.autoEnhance = false
                     }
                     state.persistAll()
                 }
@@ -860,11 +844,6 @@ private fun CameraScreenContent() {
 
     // ------------------------------------------------------------ init
     LaunchedEffect(Unit) {
-        // First run: the developer introduction shows once (Settings can
-        // re-open it later without resetting this flag).
-        if (!state.onboardingDone) {
-            state.onboardingVisible = true
-        }
         state.micGranted = ContextCompat.checkSelfPermission(
             context, Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
@@ -881,22 +860,20 @@ private fun CameraScreenContent() {
         }
     }
 
-    LaunchedEffect(cameraKey, state.capsReady, eightKUnavailable) {
+    LaunchedEffect(cameraKey, state.capsReady, rejectedEightKCameraIds) {
         if (!state.capsReady) return@LaunchedEffect
         val (front, cameraId) = cameraKey
         val camera = controller.cameraInfo(front, cameraId)
+        val rejected = rejectedEightKCameraIds
         val formats = withContext(Dispatchers.Default) {
-            camera?.let { runCatching { readVideoFormats(context, it) }.getOrNull() }
+            camera?.let {
+                runCatching { readVideoFormats(context, it, cameraId == null, rejected) }.getOrNull()
+            }
         }
-        val options = formats?.options.orEmpty().filter {
-            it.qualityName != EIGHT_K_QUALITY || (!eightKUnavailable && cameraId == null)
-        }
-        eightKProfile = formats?.eightK?.takeIf { !eightKUnavailable && cameraId == null }
-        state.eightKStatus = when {
-            eightKUnavailable -> "Android rejected the native 8K recording session on this device."
-            cameraId != null && !front -> "Select the main rear camera to check native 8K support."
-            else -> formats?.eightKStatus ?: "Could not read the camera's public recording capabilities."
-        }
+        val options = formats?.options.orEmpty()
+        eightKProfile = formats?.eightK
+        state.videoCameraId = camera?.let { runCatching { it.camera2Id() }.getOrNull() }
+        state.eightKStatus = formats?.eightKStatus ?: "The camera could not report its 8K capabilities."
         state.videoResOptions = options
         val preferred = if (!front && cameraId == null) state.savedQualityName else state.videoRes?.qualityName
         state.selectVideoFormat(
@@ -964,7 +941,6 @@ private fun CameraScreenContent() {
         state.bindError = null
         state.sessionBound = false
         state.hardwareVideoStabilization = false
-        state.currentSessionRatio = 1f
         state.sessionMinZoom = 1f
         state.sessionMaxZoom = profile.maxZoom
         updateZoom(state.zoomRatio)
@@ -987,14 +963,15 @@ private fun CameraScreenContent() {
                 else state.toast = "Could not save an 8K clip. Try a longer clip or switch to 4K."
             },
             onUnavailable = {
-                eightKUnavailable = true
+                if (cameraVisible) rejectedEightKCameraIds = rejectedEightKCameraIds + profile.cameraId
                 state.nativeVideoReady = false
                 state.videoPreparing = false
+                state.isRecording = false
                 state.toast = "The phone rejected the 8K camera session. Choose an available format."
             }
         )
         eightKRecorder = recorder
-        recorder.setZoom(state.zoomRatio)
+        recorder.setZoom(state.zoomRatio / state.currentSessionRatio)
         recorder.setExposure(state.exposureIndex)
         recorder.setTorch(state.videoTorch)
         recorder.open()
@@ -1021,9 +998,10 @@ private fun CameraScreenContent() {
     val extMode = state.extensionMode
     val quality = state.videoRes?.qualityName?.takeIf { state.mode == CamMode.VIDEO }
     val requestedFps = if (state.mode == CamMode.VIDEO) state.fps else 30
+    val preferUltraHdr = state.mode == CamMode.PHOTO && state.uneditedPhoto
     val bindKey = listOf(
         cameraKey, state.mode, extMode, state.aspect, state.useMaxPhotoDetail,
-        quality, requestedFps, state.eisActive, state.eisFailed
+        preferUltraHdr, quality, requestedFps, state.eisActive, state.eisFailed
     )
     LaunchedEffect(bindKey, previewView, probedCameraKey, eightKRecorder, selectedEightKProfile, eisReleasing) {
         val pv = previewView ?: return@LaunchedEffect
@@ -1034,7 +1012,7 @@ private fun CameraScreenContent() {
         state.sessionBound = false
         val ok = controller.bind(
             lifecycleOwner, pv.surfaceProvider, state.facingFront, state.desiredSessionId,
-            extMode, state.mode, state.aspect, state.useMaxPhotoDetail,
+            extMode, state.mode, state.aspect, state.useMaxPhotoDetail, preferUltraHdr,
             qualityOf(quality ?: "FHD"), state.videoRes?.dynamicRange ?: DynamicRange.SDR, requestedFps
         )
         state.sessionBound = ok
@@ -1049,6 +1027,7 @@ private fun CameraScreenContent() {
         }
         state.bindError = null
         state.appliedExtension = controller.activeExtensionMode
+        state.ultraHdrActive = controller.ultraHdrPhotoEnabled
         state.hardwareVideoStabilization = controller.videoStabilizationEnabled
         if (extMode != ExtensionMode.NONE && extMode != state.appliedExtension) {
             state.toast = "The selected photo mode is unavailable on this lens. Using standard capture."
@@ -1395,7 +1374,8 @@ private fun CameraScreenContent() {
     val activeGradeMatrix = if (state.mode == CamMode.PHOTO || state.mode == CamMode.PORTRAIT) {
         state.activeGradeMatrix()
     } else null
-    val screenCfg = LocalConfiguration.current
+    val gradedPreview = activeGradeMatrix != null && Build.VERSION.SDK_INT >= 31
+    val useTexturePreview = gradedPreview || eisWanted || state.eisActive
     val letterboxedMode = state.mode == CamMode.PHOTO || state.mode == CamMode.PORTRAIT ||
         state.mode == CamMode.TIME_LAPSE
     // Preview region: everything above the solid-black control strip
@@ -1408,26 +1388,17 @@ private fun CameraScreenContent() {
     val navBottomDp = with(screenDensity) {
         WindowInsets.navigationBars.getBottom(screenDensity).toDp().value
     }
-    val previewRegionH = (
-        screenCfg.screenHeightDp.toFloat() - bottomStripHeightDp(state) - navBottomDp
-        ).coerceAtLeast(1f)
-    val previewArea = previewAreaDp(
-        aspect = state.aspect,
-        filled = state.previewFilled,
-        letterboxedMode = letterboxedMode,
-        screenW = screenCfg.screenWidthDp.toFloat(),
-        screenH = previewRegionH
-    )
-    val isFullBleed = previewArea.first >= screenCfg.screenWidthDp.toFloat() - 0.5f &&
-        previewArea.second >= previewRegionH - 0.5f
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        // Preview region (above the black control strip). COMPATIBLE
-        // (TextureView) so the live FILTER/STYLES grade can be previewed
-        // via a RenderEffect colour filter on API 31+; FILL_CENTER crops
-        // to the preview area's aspect — never stretched. A small capture
-        // aspect (4:3 / 1:1) letterboxes the preview at the region's bottom
-        // edge with real black above it, merging into the strip below;
-        // the ⤢ button flips it to fill the region. 16:9 fills the region.
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+        val previewRegionH = (maxHeight.value - bottomStripHeightDp(state) - navBottomDp).coerceAtLeast(1f)
+        val previewArea = previewAreaDp(
+            aspect = state.aspect,
+            filled = state.previewFilled,
+            letterboxedMode = letterboxedMode,
+            screenW = maxWidth.value,
+            screenH = previewRegionH
+        )
+        val isFullBleed = previewArea.first >= maxWidth.value - 0.5f &&
+            previewArea.second >= previewRegionH - 0.5f
         Box(Modifier.fillMaxWidth().height(previewRegionH.dp)) {
         Box(
             if (activeGradeMatrix != null && Build.VERSION.SDK_INT >= 31) {
@@ -1494,16 +1465,19 @@ private fun CameraScreenContent() {
                     eightKPreviewSize = width to height
                 }
             } else if (!state.eisPreviewLive) {
-                AndroidView(
-                    factory = { ctx ->
-                        PreviewView(ctx).apply {
-                            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                            scaleType = PreviewView.ScaleType.FILL_CENTER
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                    update = { pv -> if (previewView !== pv) previewView = pv }
-                )
+                key(useTexturePreview) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PreviewView(ctx).apply {
+                                implementationMode = if (useTexturePreview) PreviewView.ImplementationMode.COMPATIBLE
+                                    else PreviewView.ImplementationMode.PERFORMANCE
+                                scaleType = PreviewView.ScaleType.FILL_CENTER
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                        update = { pv -> if (previewView !== pv) previewView = pv }
+                    )
+                }
             }
             if (selectedEightKProfile != null && !state.nativeVideoReady && !state.isRecording) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1549,13 +1523,7 @@ private fun CameraScreenContent() {
         }
 
         // Mode-change pulse: a brief dim, like the iOS viewfinder crossfade.
-        if (modePulse.value > 0f) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = modePulse.value))
-            )
-        }
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = modePulse.value }.background(Color.Black))
 
         // Gesture layer (below all controls).
         Box(
@@ -1713,7 +1681,6 @@ private fun CameraScreenContent() {
             }
         }
 
-        // Controls (single iOS 26 UI).
         Controls26(state, actions)
 
         // In-app Settings & Info (credits / license / developer).
@@ -1721,15 +1688,8 @@ private fun CameraScreenContent() {
             CameraSettingsScreen(state, onBack = { state.settingsOpen = false })
         }
 
-        // First-run developer introduction (once; re-openable in Settings).
         if (state.onboardingVisible) {
-            OnboardingScreen(
-                onStart = {
-                    state.onboardingDone = true
-                    state.persistAll()
-                    state.onboardingVisible = false
-                }
-            )
+            OnboardingScreen(onStart = { state.onboardingVisible = false })
         }
 
         // Countdown.
@@ -1745,14 +1705,7 @@ private fun CameraScreenContent() {
             }
         }
 
-        // Capture blink (black, like iOS).
-        if (captureFlash.value > 0f) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = captureFlash.value))
-            )
-        }
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = captureFlash.value }.background(Color.Black))
 
         // Bind error banner.
         state.bindError?.let { msg ->

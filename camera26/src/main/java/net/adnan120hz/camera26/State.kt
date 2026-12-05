@@ -84,10 +84,7 @@ class CameraState(context: Context) {
 
     var zoomDialDragging by mutableStateOf(false)
 
-    // First-run onboarding ("Developer Adnan.120hz" intro): shown once,
-    // persisted, re-openable from Settings. Runtime visibility is kept
-    // separate so re-opening does not reset the "seen" flag.
-    var onboardingDone by mutableStateOf(prefs?.getBoolean("onboarded", false) ?: false)
+    // Developer and project information, available from Settings.
     var onboardingVisible by mutableStateOf(false)
 
     /** Latest GitHub camera release found by the update checker (runtime). */
@@ -153,8 +150,9 @@ class CameraState(context: Context) {
     var thumbBitmap by mutableStateOf<Bitmap?>(null)
     var thumbUri by mutableStateOf<Uri?>(null)
 
-    var eightKStatus by mutableStateOf("Checking native 8K support…")
     var videoResOptions by mutableStateOf<List<VideoResOption>>(emptyList())
+    var videoCameraId by mutableStateOf<String?>(null)
+    var eightKStatus by mutableStateOf("Checking 8K support…")
     var videoRes by mutableStateOf<VideoResOption?>(null)
     var fps by mutableStateOf(prefs?.getInt("fps", 30) ?: 30)
     var savedQualityName: String? = prefs?.getString("video_quality", null)
@@ -180,11 +178,12 @@ class CameraState(context: Context) {
     var bokehExtAvailable by mutableStateOf(false)
     var hdrExtAvailable by mutableStateOf(false)
     var autoExtAvailable by mutableStateOf(false)
-    var autoEnhance by mutableStateOf(prefs?.getBoolean("auto_enhance", false) ?: false)
     var hdrOn by mutableStateOf(prefs?.getBoolean("hdr_on", false) ?: false)
+    var autoEnhance by mutableStateOf(prefs?.getBoolean("auto_enhance", false) ?: false)
     var maxPhotoDetail by mutableStateOf(prefs?.getBoolean("max_photo_detail", false) ?: false)
     var nightOn by mutableStateOf(false)
     var appliedExtension by mutableStateOf(ExtensionMode.NONE)
+    var ultraHdrActive by mutableStateOf(false)
 
     val uneditedPhoto: Boolean
         get() = aspect != PhotoAspect.SQUARE && activeGrade() == null && photoConfig().isNeutral
@@ -365,7 +364,6 @@ class CameraState(context: Context) {
             .putFloat("config_contrast", configContrast)
             .putFloat("config_gamma", configGamma)
             .putFloat("config_denoise", configDenoise)
-            .putBoolean("onboarded", onboardingDone)
             .apply()
     }
 }
