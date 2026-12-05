@@ -1,8 +1,33 @@
+import com.android.builder.testing.MockableJarGenerator
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     id("app.cash.paparazzi") version "1.3.5"
+}
+
+// The legacy Paparazzi renderer needs the API 35 framework stubs.
+val snapshotFramework = androidComponents.sdkComponents.sdkDirectory.map {
+    it.file("platforms/android-35/android.jar")
+}
+val snapshotStubs = layout.buildDirectory.file("intermediates/camera-snapshots/android-35.jar")
+val prepareSnapshotStubs by tasks.registering {
+    inputs.file(snapshotFramework)
+    outputs.file(snapshotStubs)
+    doLast {
+        val output = snapshotStubs.get().asFile
+        output.parentFile.mkdirs()
+        MockableJarGenerator(false).createMockableJar(snapshotFramework.get().asFile, output)
+    }
+}
+
+tasks.withType<Test>().configureEach {
+    dependsOn(prepareSnapshotStubs)
+    inputs.file(snapshotStubs)
+    doFirst {
+        classpath = files(classpath.files.filterNot { it.name == "android.jar" }, snapshotStubs)
+    }
 }
 
 android {

@@ -20,7 +20,7 @@ Two apps live in this repo:
 - The zoom wheel follows the drag directly and uses the range reported by the active camera. A standalone lens switch is available from its zoom button while the camera is idle.
 - The camera controls use new translucent surfaces and a dedicated zoom button. The debug build installs as a preview alongside the original app.
 
-Build and check the camera with JDK 17 and Android SDK 36. CameraX 1.6.2 uses Android's current manufacturer extension interface for HDR and Night capture.
+Build the camera with JDK 17 and Android SDK 36. The screenshot tests also use the Android SDK 35 platform for their renderer. CameraX 1.6.2 uses Android's current manufacturer extension interface for HDR and Night capture.
 
 ```sh
 ./gradlew :camera26:assembleDebug :camera26:verifyPaparazziDebug

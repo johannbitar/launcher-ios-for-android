@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import app.cash.paparazzi.DeviceConfig
 import app.cash.paparazzi.Paparazzi
+import app.cash.paparazzi.detectEnvironment
 import kotlinx.coroutines.delay
 import org.junit.Rule
 import org.junit.Test
@@ -52,7 +53,11 @@ import org.junit.Test
 class CameraUiScreenshotTest {
 
     @get:Rule
-    val paparazzi = Paparazzi(deviceConfig = DeviceConfig.PIXEL_5)
+    val paparazzi = Paparazzi(
+        // Paparazzi 1.3 uses the Android 15 renderer for these baselines.
+        environment = detectEnvironment().copy(compileSdkVersion = 35),
+        deviceConfig = DeviceConfig.PIXEL_5
+    )
 
     private fun baseState(ctx: Context): CameraState = CameraState(ctx).apply {
         caps = DeviceCaps(
